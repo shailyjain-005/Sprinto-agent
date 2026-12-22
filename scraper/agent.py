@@ -5,9 +5,10 @@ For each customer reply, Gemini decides the next step by calling one of these to
   draft_reply       a reply; sent automatically when auto-send is on and every check passes,
                     otherwise kept for the Growth Lead to approve
   book_meeting      books a time the customer picked from times she already approved
-  hand_to_human     pricing, questions, anything unclear
   schedule_follow_up  "not now" / no answer: nudge again later
   close_lead        clearly not interested
+Questions about Sprinto are answered from config/sprinto_facts.yaml; nothing is handed over.
+If the AI is unavailable, the agent tries again by itself.
 Code checks every tool call (rules, calendar, approvals) before anything happens.
 """
 from __future__ import annotations
@@ -22,7 +23,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from . import feedback as fb
-from .config import Settings, load_evidence_map
+from .config import Settings, load_evidence_map, load_facts
 from .google import Google, GoogleError
 from .zoho import Zoho, ZohoError
 from .slots import allowed, find_slots, label
@@ -72,10 +73,6 @@ TOOLS = [{"functionDeclarations": [
      "description": "Book the meeting now. Only works for a time the customer picked from times already offered "
                     "in an approved, sent reply. Otherwise use draft_reply with book_slot.",
      "parameters": {"type": "object", "properties": {"slot_start": {"type": "string"}}, "required": ["slot_start"]}},
-    {"name": "hand_to_human",
-     "description": "Hand the conversation to the Growth Lead: pricing, product or legal questions, complaints, "
-                    "anything unclear or sensitive. Do not guess answers.",
-     "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}},
     {"name": "schedule_follow_up",
      "description": "The customer said 'not now' / later, or there is nothing to answer yet: follow up after N days.",
      "parameters": {"type": "object", "properties": {"days": {"type": "integer"}, "reason": {"type": "string"}},
@@ -85,7 +82,7 @@ TOOLS = [{"functionDeclarations": [
                     "The code then sends a short, polite thank-you note; do not write one yourself.",
      "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}},
 ]}]
-FINAL = {"draft_reply", "book_meeting", "hand_to_human", "schedule_follow_up", "close_lead"}
+FINAL = {"draft_reply", "book_meeting", "schedule_follow_up", "close_lead"}
 
 
 def _now() -> datetime:
@@ -96,7 +93,7 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     con.executescript(AGENT_SCHEMA)
     have = [r[1] for r in con.execute("PRAGMA table_info(conversations)")]
     for col, typ in (("name_by_user", "INTEGER DEFAULT 0"),      # 1 = she typed the name herself
-                     ("thread_id", "TEXT")):                     # the Gmail thread this conversation lives in
+                     ("thread_id", "TEXT"), ("retry_at", "TEXT"), ("retry_text", "TEXT"), ("tries", "INTEGER DEFAULT 0")):                     # the Gmail thread this conversation lives in
         if col not in have:
             con.execute(f"ALTER TABLE conversations ADD COLUMN {col} {typ}")
             con.commit()
@@ -202,6 +199,10 @@ def check_inbox(con, s: Settings) -> dict:
             new += 1
             run_agent(con, s, con.execute("SELECT * FROM conversations WHERE id=?", (c["id"],)).fetchone(),
                       m["text"])
+    # answers that did not work the first time
+    for c in con.execute("SELECT * FROM conversations WHERE status='retrying' AND retry_at <= ?",
+                         (_now().isoformat(),)).fetchall():
+        run_agent(con, s, c, c["retry_text"] or "")
     # 8·b: follow-ups that are due
     for c in con.execute("SELECT * FROM conversations WHERE status='follow_up' AND follow_up_at <= ?",
                          (_now().isoformat(),)).fetchall():
@@ -259,8 +260,9 @@ def build_prompt(c, hs: dict, offered: list[str], examples: list[dict], rules: d
     offered_txt = "\n".join(f"- {o} ({label(_parse(o))})" for o in offered) or "(none yet)"
     past = "\n".join(_example(r) for r in examples) or "(none yet)"
     return f"""You are Sprinto's meeting-booking assistant, working for the Growth Lead. Sprinto automates the work of
-getting and staying audit-ready (SOC 2, ISO 27001, GDPR). Your goal: turn this reply into a booked 30-minute call,
-or hand it to the Growth Lead when a human should answer.
+getting and staying audit-ready (SOC 2, ISO 27001, GDPR). You handle the whole conversation yourself: answer
+the customer's questions from SPRINTO FACTS and turn their interest into a booked 30-minute call.
+Nobody else will answer this customer, so every question gets a reply from you.
 
 Now: {now.strftime('%A %d %B %Y, %H:%M')} IST (Asia/Kolkata).
 
@@ -270,15 +272,28 @@ BOOKING RULES (code enforces them; always get times from find_free_slots, never 
 REPLY RULES (fixed):
 {chr(10).join('- ' + r for r in fixed_rules)}
 
+SPRINTO FACTS (from sprinto.com; the only things you may say about Sprinto):
+{load_facts()}
+
 HOW TO DECIDE:
 - Wants a call and names a day/time -> find_free_slots with those windows -> draft_reply.
 - Picks one of the times already offered (listed below) -> book_meeting with that exact time.
 - Wants a call, no time -> find_free_slots with no windows -> draft_reply offering 2-3 times.
-- Pricing, product, security or legal questions, or anything unclear -> hand_to_human.
+- Any question (product, comparison, price, timeline, security, legal), or an objection with a question in it ->
+  find_free_slots with no windows, then draft_reply with intent "question": answer first, using the 2-3 facts that
+  fit best, then offer a call with 2 times. Never close a lead that asked a question.
+- The facts do not answer it -> say plainly that you do not have that detail to hand and it can be covered on the
+  call, answer whatever part you can, and offer 2 times. Do not guess.
+- Several questions in one email -> address every one. Name the part you do not have the detail for; never skip it silently.
+- Price quotes, discounts, contract terms -> say these are worked out on the call. Never say yes or no to a discount or
+  a contract term, and never say whether discounts exist.
+- Unclear or empty message -> draft_reply with one short, friendly question about what they need.
+- Unhappy customer -> draft_reply: apologise once, briefly, and answer or fix what they raised.
+- No free times or the calendar fails -> still draft_reply, and ask which day and time suits them.
 - "Not now", "next quarter", out of office -> schedule_follow_up (no email needed now).
 - Clearly not interested (no thanks, not a priority, already have a tool, stop emailing) -> close_lead.
   A short thank-you note is sent for you, so do not draft one.
-Finish with exactly one of: draft_reply, book_meeting, hand_to_human, schedule_follow_up, close_lead.
+Finish with exactly one of: draft_reply, book_meeting, schedule_follow_up, close_lead.
 
 CUSTOMER: {c['customer_name'] or 'unknown'} ({c['customer_title'] or 'role unknown'}) at {c['company']}, email {c['customer_email']}
 ZOHO CRM: {json.dumps(hs)[:800]}
@@ -334,18 +349,15 @@ def run_agent(con, s: Settings, c, reply_text: str) -> str:
     system = build_prompt(c, hs, offered, examples, rules, fixed).replace("{history_placeholder}", history(con, c["id"]))
     contents = [{"role": "user", "parts": [{"text": f"New customer reply:\n\"\"\"\n{reply_text}\n\"\"\"\nDecide the next step."}]}]
     state = {"found": []}
+    con.execute("UPDATE conversations SET retry_at=NULL WHERE id=?", (c["id"],))
     if not s.gemini_api_key:
-        _final(con, c, "hand_to_human", {"reason": "Gemini key missing: please answer this reply yourself."}, state, s, rules)
-        con.commit()
-        return "hand_to_human"
+        return _try_later(con, c, reply_text, "the Gemini key is missing")
     for _ in range(MAX_TURNS):
         try:
             content = gemini(s, system, contents)
         except Exception as e:
             event(con, c["id"], "error", f"Gemini failed: {e}")
-            _final(con, c, "hand_to_human", {"reason": "The AI could not process this reply."}, state, s, rules)
-            con.commit()
-            return "hand_to_human"
+            return _try_later(con, c, reply_text, "the AI was not available")
         contents.append(content)
         calls = [p["functionCall"] for p in content.get("parts", []) if "functionCall" in p]
         if not calls:
@@ -359,16 +371,25 @@ def run_agent(con, s: Settings, c, reply_text: str) -> str:
             elif name in FINAL:
                 res = _final(con, c, name, args, state, s, rules)
                 if res.get("done"):
+                    con.execute("UPDATE conversations SET retry_text=NULL, tries=0 WHERE id=?", (c["id"],))
                     con.commit()
                     return name
             else:
                 res = {"error": f"unknown tool {name}"}
             responses.append({"functionResponse": {"name": name, "response": res}})
         contents.append({"role": "user", "parts": responses})
-    event(con, c["id"], "error", "The agent did not finish in time.")
-    _final(con, c, "hand_to_human", {"reason": "The agent could not decide; please take a look."}, state, s, rules)
+    return _try_later(con, c, reply_text, "no answer passed every check")
+
+
+def _try_later(con, c, reply_text: str, why: str) -> str:
+    """The agent could not answer now: it tries again by itself after 2, 4, 8 ... up to 60 minutes."""
+    tries = (con.execute("SELECT tries FROM conversations WHERE id=?", (c["id"],)).fetchone()[0] or 0) + 1
+    wait = min(2 ** tries, 60)
+    con.execute("UPDATE conversations SET status='retrying', retry_at=?, retry_text=?, tries=?, updated_at=? WHERE id=?",
+                ((_now() + timedelta(minutes=wait)).isoformat(), reply_text, tries, _now().isoformat(), c["id"]))
+    event(con, c["id"], "error", f"Could not answer yet ({why}). The agent tries again in {wait} minutes.")
     con.commit()
-    return "hand_to_human"
+    return "retry"
 
 
 # ── tools (code checks every call) ──────────────────────────────────────────
@@ -424,7 +445,9 @@ def _final(con, c, name, args, state, s: Settings, rules) -> dict:
             body = confirmation_body(c, _parse(args["book_slot"]), rules["meeting_minutes"],
                                      get_setting(con, "signer_name").strip())
             intent = "confirm"
-        problems = reply_rule_problems(body)
+        problems = reply_rule_problems(body, 110 if intent == "question" else 80)
+        if intent != "confirm":
+            problems += invented_claims(body, load_facts() + "\n" + history(con, cid))
         if problems:
             return {"error": "Fix these rules: " + "; ".join(problems)}
         subject = c["subject"] if c["subject"].lower().startswith("re:") else f"Re: {c['subject']}"
@@ -460,12 +483,6 @@ def _final(con, c, name, args, state, s: Settings, rules) -> dict:
             return {"error": res["error"]}
         _send_confirmation(con, s, con.execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone(),
                            _parse(slot), rules)
-        return {"done": True, "tool": name}
-    if name == "hand_to_human":
-        con.execute("UPDATE conversations SET status='handed_to_you', updated_at=? WHERE id=?", (_now().isoformat(), cid))
-        event(con, cid, "decision", f"Handed to you: {args.get('reason', '')}")
-        _crm(c, lambda h, hid: (h.set_status(hid, "handed_over"),
-                                     h.log_note(hid, f"Agent handed this to the Growth Lead: {args.get('reason', '')}")))
         return {"done": True, "tool": name}
     if name == "schedule_follow_up":
         days = max(1, min(int(args.get("days") or rules["follow_up_after_days"]), 120))
@@ -585,12 +602,28 @@ def _send_goodbye(con, s: Settings, c) -> None:
     con.commit()
 
 
-def reply_rule_problems(body: str) -> list[str]:
+_AMOUNT = re.compile(r"(\d[\d,.]*)(?:\s*(?:-|–|to)\s*(\d[\d,.]*))?\s*-?\s*(?:%|\+|percent|times|x\b|weeks?|months?|days?|hours?|years?|"
+                     r"customers|companies|countries|frameworks|integrations|tools|auditors)", re.I)
+
+
+def invented_claims(body: str, known: str) -> list[str]:
+    """Prices, and numbers about Sprinto that are neither in the facts file nor in the conversation."""
+    out = []
+    if re.search(r"[$₹€£]\s?\d|\b\d[\d,.]*\s?(usd|inr|eur|gbp|dollars|rupees|lakhs?)\b", body, re.I):
+        out.append("do not state any price or amount of money")
+    have = {n.rstrip(".,").replace(",", "") for n in re.findall(r"\d[\d,.]*", known)}
+    bad = [n for m in _AMOUNT.finditer(body) for n in m.groups() if n and n.rstrip(".,").replace(",", "") not in have]
+    if bad:
+        out.append(f"these numbers are not in SPRINTO FACTS, remove them: {', '.join(bad)}")
+    return out
+
+
+def reply_rule_problems(body: str, limit: int = 80) -> list[str]:
     out = []
     if not re.match(r"(hi|hello|dear|hey)\b", body, re.I):
         out.append("start with 'Hi <name>,'")
-    if len(fb.strip_signature(body).split()) > 80:
-        out.append("at most 70 words")
+    if len(fb.strip_signature(body).split()) > limit:
+        out.append(f"at most {limit - 10} words")
     if not re.search(r"growth lead, sprinto\s*$", body.strip(), re.I):
         out.append('end with the signature "[Your name]" / "Growth Lead, Sprinto"')
     if re.search(r"\b(sprinto|we)\b[^.?!]{0,30}\b(issue|grant|award|give you)\w*\b[^.?!]{0,30}(certif|soc ?2|iso)", body, re.I):

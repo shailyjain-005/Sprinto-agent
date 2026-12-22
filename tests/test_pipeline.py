@@ -321,6 +321,49 @@ class GreetingTest(unittest.TestCase):
             con.close(); web._NAMES.clear()
         return sent[0], conv, goodbye
 
+    def test_agent_never_hands_over_and_retries(self):
+        import sqlite3
+        from unittest import mock
+        from scraper import agent as ag
+        self.assertNotIn("hand_to_human", [t["name"] for t in ag.TOOLS[0]["functionDeclarations"]])
+        con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+        ag.ensure_schema(con)
+        con.execute("CREATE TABLE drafts(id INTEGER, company_id INTEGER, to_email TEXT, status TEXT, sent_at TEXT)")
+        con.execute("""INSERT INTO conversations(id, draft_id, company, customer_email, customer_name, subject, created_at)
+                       VALUES (1, 1, 'PostHog', 'neha@example.com', 'Neha', 'S', '2026-12-22T10:00:00+05:30')""")
+        ag.set_setting(con, "signer_name", "Shaily"); ag.set_setting(con, "auto_send", "1")
+        body = "Hi Neha,\n\n%s\n\nShaily\nGrowth Lead, Sprinto"
+        def call(text): return {"parts": [{"functionCall": {"name": "draft_reply", "args": {"intent": "question", "body": body % text}}}]}
+        s = mock.Mock(gemini_api_key="k", gemini_model="m"); sent = []
+        google = mock.Mock(); google.find_replies.return_value = []
+        def status(): return dict(con.execute("SELECT status, tries, retry_at FROM conversations").fetchone())
+        with mock.patch.object(ag, "Google", return_value=google), mock.patch.object(ag, "crm_context", return_value={}), \
+             mock.patch.object(ag, "_crm"), mock.patch.object(ag.fb, "embed", return_value=None), \
+             mock.patch.object(ag.fb, "retrieve", return_value=[]), mock.patch.object(ag, "auto_send_on", return_value=True), \
+             mock.patch.object(ag, "_capture", return_value={}), \
+             mock.patch("scraper.mailer.send_trial_email", lambda s, to, subj, b, h=None, thread_id="": sent.append(b) or "gmail:x"), \
+             mock.patch.object(ag, "gemini") as ai:
+            conv = con.execute("SELECT * FROM conversations").fetchone()
+            ai.side_effect = RuntimeError("busy")
+            self.assertEqual(ag.run_agent(con, s, conv, "Why Sprinto?"), "retry")
+            self.assertEqual((status()["status"], status()["tries"]), ("retrying", 1))
+            ag.check_inbox(con, s); self.assertEqual(ai.call_count, 1)       # not due yet: it waits
+            con.execute("UPDATE conversations SET retry_at='2020-01-01T00:00:00+05:30'")
+            # a made-up price, then a made-up number, are refused; the honest answer goes out
+            ai.side_effect = [call("It costs $5,000."), call("We have 900 integrations."), call("It connects to 300+ integrations.")]
+            ag.check_inbox(con, s)
+        self.assertEqual(len(sent), 1); self.assertIn("300+", sent[0])
+        self.assertEqual(status(), {"status": "waiting_reply", "tries": 0, "retry_at": None})
+
+    def test_numbers_must_come_from_the_facts(self):
+        from scraper.agent import invented_claims
+        from scraper.config import load_facts
+        facts = load_facts()
+        for ok in ("Most teams are ready in 2-4 weeks.", "4,000+ companies use it.", "A 30-minute call on 29 December at 3:30 PM?"):
+            self.assertEqual(invented_claims(ok, facts), [], ok)
+        for bad in ("Ready in 9 days.", "It saves 97% of the time.", "That is ₹50,000.", "About 5000 USD.", "Ready in 2 to 9 weeks."):
+            self.assertTrue(invented_claims(bad, facts), bad)
+
     def test_reply_goes_to_the_right_conversation_and_thread(self):
         import sqlite3
         from unittest import mock

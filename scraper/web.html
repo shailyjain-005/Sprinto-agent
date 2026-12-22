@@ -985,7 +985,7 @@ async function loadLearning() {
 /* ── CONVERSATIONS (Book Meeting agent) ───────────────── */
 let agentData = {status: {}, conversations: []}, selC = null;
 const ST = {waiting_reply: ["Waiting for reply", "p-grey"], waiting_you: ["Needs you", "p-todo"], handed_to_you: ["Handed to you", "p-warn"],
-            follow_up: ["Follow-up planned", "p-blue"], booked: ["Meeting booked", "p-ok"], closed: ["Closed", "p-bad"]};
+            retrying: ["Trying again", "p-blue"], follow_up: ["Follow-up planned", "p-blue"], booked: ["Meeting booked", "p-ok"], closed: ["Closed", "p-bad"]};
 const needsYou = c => ["waiting_you", "handed_to_you"].includes(c.status);
 const simOpen = new Set();
 let agentSig = "";
@@ -1095,7 +1095,8 @@ function convPane(c) {
   const NEXT = {
     waiting_reply: ["wait", "⏳", `<b>Waiting for the customer.</b> The agent checks Gmail every 10 seconds. ${st.auto_send ? "Its answer will be sent automatically." : "You approve its answer before it is sent."}`],
     waiting_you: ["you", "✋", `<b>Your turn:</b> the agent wrote the reply below but did not send it${!st.auto_send ? " (auto-send is off)" : !st.signer_name ? " (add your name in Settings first)" : ""}. Edit it if you like, then press <b>Send reply</b>.`],
-    handed_to_you: ["warn", "🙋", "<b>Your turn:</b> the customer asked something the agent should not answer alone. Reply to them yourself."],
+    handed_to_you: ["warn", "🙋", "<b>Your turn:</b> the agent did not answer this one. Reply yourself, or paste the customer’s message in the test box below and the agent will answer it."],
+    retrying: ["wait", "🔁", "<b>Trying again soon.</b> The agent could not answer yet, for example because the AI was busy. It retries by itself; you don’t need to do anything."],
     follow_up: ["wait", "🗓️", `<b>Not now.</b> The agent will follow up on ${esc(when)}.`],
     booked: ["good", "✅", "<b>Meeting booked.</b> It's in your Google Calendar and logged in Zoho CRM."],
     closed: ["warn", "🙏", c.draft && c.draft.intent === "goodbye"
@@ -1116,7 +1117,7 @@ function convPane(c) {
       <div class="rejslot"></div><div class="err derr" style="margin-top:6px"></div>
       <div class="row"><button class="btn soft ragain">↻ Redraft</button><button class="btn danger rrej">Reject</button>
         <button class="btn pri rsend" style="margin-left:auto">Send reply</button></div></div>`;
-  const sim = ["handed_to_you", "waiting_reply", "follow_up", "waiting_you", "booked"].includes(c.status)
+  const sim = ["handed_to_you", "retrying", "waiting_reply", "follow_up", "waiting_you", "booked"].includes(c.status)
     ? `<details class="sim" ${simOpen.has(c.id) ? "open" : ""} data-c="${c.id}"><summary>🧪 Test without email: type a reply as the customer</summary>
       <textarea class="inp simtext" placeholder="e.g. Could we talk Thursday afternoon?"></textarea>
       <button class="btn soft sm simgo" data-conv="${c.id}" style="margin-top:8px">Run the agent on this reply</button></details>` : "";

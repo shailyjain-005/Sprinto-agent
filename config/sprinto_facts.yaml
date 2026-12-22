@@ -1,0 +1,60 @@
+# What the agent may say about Sprinto. Every line comes from sprinto.com (read 22 Dec 2026), in our own words.
+# To teach the agent something new, add a line here. It never states a number or price that is not in this file.
+What Sprinto does:
+  source: https://sprinto.com/
+  facts:
+    - Compliance automation platform. It connects to a company's systems, checks security controls all the time, collects audit evidence and helps close gaps.
+    - Covers SOC 2, ISO 27001, GDPR, HIPAA, PCI DSS, ISO 42001 and 200+ frameworks in total.
+    - Used by 4,000+ companies in 75+ countries, from Series A startups to enterprises. Rated 4.7 out of 5 on G2.
+    - Also covers vendor risk, risk management, policies, security training, AI governance, security questionnaires and a public Trust Center.
+Why teams choose it, or switch from another tool:
+  source: https://sprinto.com/compare/vanta/ and https://sprinto.com/frameworks/soc-2/
+  facts:
+    - Sprinto helps with the move. Its team migrates controls, maps systems and sets up existing automations again, so the current setup is not disturbed.
+    - Work is reused across frameworks. Controls and evidence from one (say SOC 2) carry over to the next (say ISO 27001).
+    - A compliance manager is included and guides the team at every stage.
+    - It does more than flag problems. It explains what failed and why, and can make a fix once the customer approves it.
+    - Pricing depends on usage and frameworks, not on a fee per employee.
+    - Checks keep running after the audit, so evidence stays current.
+Timelines:
+  source: https://sprinto.com/frameworks/soc-2/ and https://sprinto.com/frameworks/iso-27001/
+  facts:
+    - SOC 2 - most teams are audit-ready in 2-4 weeks. A Type 2 report takes about 4-5 months, because controls must be observed for at least 3 months. No tool can shorten that window.
+    - SOC 2 Type 1 is a check on a single date, so it comes sooner and can be shown to buyers first.
+    - ISO 27001 - most teams are audit-ready in about 6 weeks, with the certificate around week 12. It is valid for 3 years.
+    - These are typical times, not promises. They depend on the company's setup and the auditor.
+    - While waiting, a customer can show buyers a live Trust Center page and a document confirming the program has started.
+Effort for the customer's team:
+  source: https://sprinto.com/frameworks/iso-27001/ and https://sprinto.com/frameworks/soc-2/
+  facts:
+    - The team names an owner, gives read access, approves scope and fixes, and takes the security training.
+    - For ISO 27001, 70-85% of the evidence is collected automatically.
+Integrations:
+  source: https://sprinto.com/integrations/
+  facts:
+    - 300+ integrations, including AWS, Azure, GCP, GitHub, Okta, Google Workspace, Jira and Asana, plus HR and device tools.
+Pricing:
+  source: https://sprinto.com/pricing/
+  facts:
+    - The website shows no prices. The quote depends on the frameworks and the setup, and is worked out on a call.
+    - Two plans. Foundation is for startups on their first certification. Growth is for teams that also need custom workflows, their own controls or auditor, an API and a dedicated success manager.
+    - The audit fee is charged separately by the independent auditor.
+Auditors:
+  source: https://sprinto.com/compliance-auditors/ and https://sprinto.com/pricing/
+  facts:
+    - Sprinto does not issue reports or certificates. Independent auditors do.
+    - Customers can choose from independent audit firms that know Sprinto. Bringing their own auditor is part of the Growth plan.
+Security of customer data:
+  source: https://sprinto.com/security/
+  facts:
+    - Runs on AWS. Data is encrypted in transit and at rest. Access is role-based with multi-factor authentication.
+    - Independent penetration tests are done regularly.
+    - Customer data is not used to train Sprinto's AI.
+Support:
+  source: https://sprinto.com/pricing/
+  facts:
+    - Email and in-app support is 24x5. The Growth plan adds Slack or Teams support and weekend help for urgent issues.
+GDPR:
+  source: https://sprinto.com/frameworks/gdpr/
+  facts:
+    - Sprinto maps systems, data flows, risks and policies to GDPR, tracks vendors and keeps checking the safeguards.

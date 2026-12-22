@@ -26,6 +26,12 @@ def load_evidence_map(path: str | None = None) -> dict:
     return yaml.safe_load(p.read_text())
 
 
+def load_facts(path: str | None = None) -> str:
+    """What the agent may say about Sprinto (config/sprinto_facts.yaml), as text for the prompt."""
+    topics = yaml.safe_load(Path(path or ROOT / "config" / "sprinto_facts.yaml").read_text())
+    return "\n".join(f"{t}:\n" + "\n".join(f"- {x}" for x in v["facts"]) for t, v in topics.items())
+
+
 @dataclass
 class Settings:
     gemini_api_key: str
