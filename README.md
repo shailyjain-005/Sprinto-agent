@@ -10,17 +10,11 @@ Built for the case study *The Monday List* (Masters' Union, PGP AIAS).
 
 ## What it does
 
-```mermaid
-flowchart LR
-    A[Find companies] --> B[Check fit with proof]
-    B --> C[Find the right person]
-    C --> D[Draft first email]
-    D --> E{She reviews}
-    E -->|Send| F[Read replies]
-    F --> G[Answer, offer times]
-    G --> H[Book the call]
-    E -->|Edits and rejections| L[Learn]
-    L --> D
+```text
+Find companies → Check fit → Find the person → Draft email → She reviews → Read replies → Book the call
+                                                    ↑             │
+                                                    └─── Learn ───┘
+                                                  from her edits and rejections
 ```
 
 | Step | What happens |
