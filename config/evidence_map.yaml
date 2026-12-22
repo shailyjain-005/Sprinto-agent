@@ -1,0 +1,151 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# EVIDENCE MAP
+# What a good fit for Sprinto looks like, written as things you can check on a
+# public page. Every keep / drop / flag decision traces back to a rule here, so
+# this file is the answer to "why is this company on the list?".
+# Weights, thresholds, the page limit and the fallback are all set here.
+# Keywords are regular expressions (case-insensitive). They are used to find
+# evidence when no Gemini key is set, and Gemini gets the descriptions.
+# ─────────────────────────────────────────────────────────────────────────────
+
+stage1:
+  shortlist_size: 10            # "Shortlist 10 companies"
+  news_days: 7                  # only news from the last N days
+  dedupe_window_days: 60        # skip companies already checked in this window
+  funding_rounds_allowed: [series_a, series_b, series_c]
+  rss_feeds:
+    - https://techcrunch.com/category/fundraising/feed/
+  google_news_queries:
+    - '"Series A" SaaS raises'
+    - '"Series B" SaaS raises'
+    - '"Series C" B2B software raises'
+  # Dealroom has no free feed: export a list from Dealroom and pass it with --input.
+
+loop:
+  max_extra_pages: 4            # "Limit: max 4 extra pages per company"
+  min_homepage_chars: 400       # less text than this usually means a JavaScript-only site
+  fallback_at_limit: flag       # what to do when the limit is hit undecided: flag | drop
+  page_priority: [trust, security, careers, jobs, pricing, about]
+  link_patterns:                # words in a link's URL or text that mark its page kind
+    trust: [trust, compliance, soc-2, soc2]
+    security: [security]
+    careers: [careers, jobs, join, hiring, work-with-us]
+    pricing: [pricing, plans]
+    about: [about, company]
+  path_guesses:                 # tried when the homepage has no link of that kind
+    trust: [/trust, /trust-center]
+    security: [/security]
+    careers: [/careers, /jobs]
+    pricing: [/pricing]
+    about: [/about]
+  trust_hosts: [safebase.io, trust.vanta.com, app.vanta.com, trust.drata.com, trustcenter, conveyor.com, whistic.com]
+
+decision:
+  fit_score: 50                 # "enough evidence" = score >= fit_score ...
+  min_signals: 2                # ... AND at least this many signals backed by a quote
+  funding_in_range_weight: 15   # added when the round is Series A-C
+
+signals:
+  b2b_software:
+    gate: true                  # must be present to be a fit
+    weight: 10
+    description: Sells software (SaaS, platform or API) to businesses rather than consumers.
+    look_on: [homepage, about, pricing]
+    keywords: ['\bsaas\b', '\bb2b\b', '(book|request|get|schedule) a demo', 'talk to sales', 'contact sales', '\bfor (teams|businesses|enterprises|companies)\b', '\bapi\b', '\bplatform\b']
+  compliance_gap:
+    weight: 30
+    description: Says SOC 2, ISO 27001 or another certification is in progress, coming soon, being pursued, or an audit is being prepared.
+    look_on: [homepage, trust, security]
+    keywords:
+      - '(soc ?2|iso ?27001)[^.]{0,80}(in progress|underway|coming soon|in the process|working towards?|pursuing|expected|on track|audit period)'
+      - '(working towards?|pursuing|in the process of (obtaining|getting|achieving)|currently undergoing|preparing for)[^.]{0,80}(soc ?2|iso ?27001|certification|audit)'
+  compliance_mentioned:
+    weight: 10
+    description: Mentions SOC 2, ISO 27001, GDPR or HIPAA at all (already certified or not).
+    look_on: [homepage, trust, security]
+    keywords: ['soc ?2', 'iso[ /-]?27001', '\bgdpr\b', '\bhipaa\b']
+  trust_page:
+    weight: 10
+    description: Has a security or trust page / trust center describing its security practices.
+    look_on: [trust, security]
+    keywords: ['trust center', 'security (at|practices|overview|program)', 'data (protection|security)', 'encrypt(ed|ion)']
+  enterprise_motion:
+    weight: 20
+    description: Sells to enterprises - enterprise plan or tier, Contact sales, SSO/SAML, SCIM, audit logs, enterprise customer logos.
+    look_on: [homepage, pricing]
+    keywords: ['\bsso\b', '\bsaml\b', 'enterprise (plan|tier|edition|grade)', 'contact sales', 'custom pricing', 'audit logs?', 'role-based access', '\bscim\b']
+  security_hiring:
+    weight: 25
+    description: Has open roles in security, compliance, GRC or IT security.
+    look_on: [careers, jobs]
+    keywords: ['security engineer', 'security (lead|manager|analyst|architect|officer)', 'head of security', '\bciso\b', '\bgrc\b', 'compliance (manager|analyst|lead|specialist|officer)', 'devsecops', '\bit (manager|administrator)\b']
+  enterprise_sales_hiring:
+    weight: 15
+    description: Is hiring enterprise account executives, solutions or sales engineers.
+    look_on: [careers, jobs]
+    keywords: ['enterprise account executive', 'account executive', '(solutions|sales) engineer', 'enterprise sales', 'strategic accounts?']
+
+disqualifiers:
+  consumer_only:
+    description: Sells mainly to individual consumers rather than businesses.
+    keywords: []
+  not_software:
+    description: Is not a software product company (agency, consultancy, hardware, physical goods).
+    keywords: []
+  too_large:
+    description: Is publicly listed, Series D or later, or clearly has more than ~1,000 employees.
+    keywords: ['\b(nasdaq|nyse)\s*:\s*[a-z]{1,5}\b', 'investor relations']
+  compliance_vendor:
+    description: Sells compliance automation itself (a Sprinto competitor).
+    keywords: []
+
+# "POC rubrics": who to contact, best tier first. Titles are regular expressions.
+poc_hierarchy:
+  - tier: "1 - Compliance / security owner"
+    titles: ['chief compliance officer', 'head of compliance', 'compliance', 'chief information security officer', '\bciso\b', 'head of security', 'security officer', 'security', '\bgrc\b']
+  - tier: "2 - CTO"
+    titles: ['\bcto\b', 'chief technology officer', 'vp,? (of )?engineering', 'head of engineering']
+  - tier: "3 - CEO / founder"
+    titles: ['\bceo\b', 'chief executive', 'founder']
+
+# ── Feedback loop on email drafts (see FEEDBACK_LOOP.md) ─────────────────────
+feedback:
+  retrieve_k: 3            # similar past records put into each new draft's instructions
+  min_outputs: 5           # show a weekly score only once this many emails were reviewed
+  flag_above: 30           # flag a role/week when its disagreement score goes above this
+  reject_reasons:          # what she can pick when rejecting a draft
+    - Opening too generic
+    - Pitch comes too early
+    - Ask too long
+    - Wrong tone
+    - Wrong facts
+    - Wrong person
+  rules:                   # fixed: must be right every time, never learned from past records
+    - Use only the verified facts given below about the company. Never invent facts, numbers or names.
+    - The first line after the greeting is about the company, not about Sprinto.
+    - Sprinto is pitched only after the opening, in one or two sentences.
+    - Never say Sprinto issues certificates or makes a company compliant. Auditors issue certificates; Sprinto automates the work to get and stay audit-ready.
+    - End with one short question asking for a 30-minute call. No other ask.
+    - Whole email (without greeting and signature) is at most 120 words. Subject is at most 8 words.
+    - Sign off exactly as "[Your name]" then "Growth Lead, Sprinto" on the next line.
+    - Plain, friendly English. No buzzwords, no exclamation marks.
+
+# ── Book Meeting agent (see docs/agent_component_map.html) ───────────────────
+booking:
+  timezone: Asia/Kolkata
+  meeting_minutes: 30
+  days: [Mon, Tue, Wed, Thu, Fri]
+  day_start: "10:00"          # first possible start, IST
+  day_end: "18:00"            # meeting must end by this time, IST
+  buffer_minutes: 15          # free gap needed before and after: never back to back
+  min_notice_hours: 4         # don't offer a slot starting sooner than this
+  look_ahead_days: 14
+  max_offer: 3                # slots offered in one reply
+  follow_up_after_days: 3
+  reply_rules:              # fixed rules for replies (never learned)
+    - Answer only what the customer asked. Do not pitch Sprinto again.
+    - Short - at most 70 words without greeting and signature.
+    - Offer at most 3 times, each in IST and the customer's time zone if known. Use only times from find_free_slots.
+    - Never invent facts, prices or promises. Questions you cannot answer from the conversation go to the Growth Lead.
+    - Plain, friendly English. No exclamation marks.
+    - Sign off exactly as "[Your name]" then "Growth Lead, Sprinto" on the next line.

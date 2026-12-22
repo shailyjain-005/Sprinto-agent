@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Components Map: Book Meeting Agent</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Arial,sans-serif;color:#1d2433}
+  .page{width:1560px;margin:28px auto;background:#f7f9fc;border-radius:18px;padding:34px 40px 30px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+  .title{display:flex;align-items:center;gap:18px}
+  .brand{font-weight:700;font-size:24px;display:flex;align-items:center;gap:10px}
+  .brand i{display:inline-grid;place-items:center;width:34px;height:34px;border-radius:8px;background:#1d2433;color:#fff;font-style:normal;font-size:20px}
+  .bar{width:1px;height:34px;background:#c9d0db}
+  h1{font-size:28px;margin:0;font-weight:700}
+  .sub{color:#4b5568;font-size:15px;margin:6px 0 24px 0}
+  .wrap{position:relative}
+  .grid{display:grid;grid-template-columns:150px repeat(6,1fr);gap:0;position:relative;z-index:1}
+  .hd{margin:0 6px 10px;padding:9px 0;text-align:center;font-weight:700;font-size:15px;border-radius:9px}
+  .hd.actor{background:#5b4fd1;color:#fff}
+  .h1{background:#e3e9ff;color:#33408c}.h2{background:#e6f6ee;color:#1e6b45}.h3{background:#fff2dc;color:#8a5a00}
+  .h4{background:#e3f1fb;color:#0e4f7e}.h5{background:#efe9ff;color:#4b3fb0}.h6{background:#e0f4f4;color:#0d6060}
+  .actor-cell{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;font-weight:700;font-size:15px;color:#2d3445;background:#e9edf3;border-radius:10px;margin:5px 6px;padding:8px}
+  .actor-cell small{display:block;font-weight:500;color:#6b7385;font-size:11.5px;margin-top:3px}
+  .cell{border-left:1px dashed #d8dde6;padding:8px 10px;display:flex;flex-direction:column;justify-content:center;gap:12px;min-height:118px}
+  .row-alt{background:rgba(233,237,243,.35)}
+  .n{background:#fff;border:1px solid #d6dce6;border-radius:9px;padding:8px 10px;font-size:12.5px;line-height:1.38;color:#3a4254}
+  .n b{display:block;color:#1d2433;font-size:13px;margin-bottom:2px}
+  .n.ai{background:#f3f0ff;border-color:#b9b0f2}
+  .n.hum{background:#fff6e5;border-color:#f0c97a}
+  .n.rule{background:#f4f6f9;border-color:#aab3c2;border-style:solid}
+  .n.loop{background:#faf8ff;border:1.5px dashed #7d6fe0}
+  .n.crm{background:#fff1ec;border-color:#f3b49b}
+  .n.crm[data-s]::before{background:#d2552b}
+  .n.cal{background:#eaf2fe;border-color:#a9c6f3}
+  .n.cal[data-s]::before{background:#2f6fd0}
+  .n.out{background:#eefaf3;border-color:#9fd8b6}
+  .n{position:relative}
+  .n[data-s]{padding-left:40px}
+  .n[data-s]::before{content:attr(data-s);position:absolute;left:9px;top:8px;min-width:22px;height:22px;padding:0 4px;border-radius:11px;background:#1d2433;color:#fff;font-size:11.5px;font-weight:700;display:grid;place-items:center}
+  .n.ai[data-s]::before{background:#5b4fd1}.n.hum[data-s]::before{background:#b07600}.n.out[data-s]::before{background:#1e7b4a}.n.rule[data-s]::before{background:#5d6678}.n.loop[data-s]::before{background:#6b5ce0}
+  .steps{margin-top:16px;display:grid;grid-template-columns:repeat(3,1fr);gap:6px 28px;font-size:13.5px;color:#3a4254}
+  .steps b{color:#1d2433}
+  svg.arrows{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2;overflow:visible}
+  .legend{display:flex;gap:26px;flex-wrap:wrap;margin-top:22px;font-size:13px;color:#4b5568;align-items:center}
+  .legend span{display:inline-flex;align-items:center;gap:8px}
+  .sw{width:16px;height:12px;border-radius:3px;border:1px solid}
+  .note{margin-top:14px;background:#efe9ff;color:#3d3296;border-radius:10px;padding:11px 16px;font-size:14px}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="title">
+    <div class="brand"><i>S</i>Sprinto</div><div class="bar"></div>
+    <h1>Components Map: Book Meeting Agent + Feedback Loop</h1>
+  </div>
+  <div class="sub">After the outreach email is sent: read each prospect reply, decide what to do next, find a free slot, reply, book the call, and learn from the Growth Lead's corrections.</div>
+
+  <div class="wrap" id="wrap">
+    <svg class="arrows" id="arrows"></svg>
+    <div class="grid" id="grid">
+      <div class="hd actor">Actor</div>
+      <div class="hd h1">Trigger</div><div class="hd h2">Input</div><div class="hd h3">Context</div>
+      <div class="hd h4">Processing</div><div class="hd h5">AI</div><div class="hd h6">Output</div>
+
+      <!-- Prospect -->
+      <div class="actor-cell">Prospect<small>the PoC we emailed</small></div>
+      <div class="cell"><div class="n" data-s="1"><b>Replies to our email</b>"Tuesday afternoon works", "send pricing", "not now"…</div></div>
+      <div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div><div class="cell"></div>
+
+      <!-- System -->
+      <div class="actor-cell row-alt">System<small>scheduler + code</small></div>
+      <div class="cell row-alt"><div class="n" data-s="2"><b>Cron every 15 min</b>Checks for new replies. Daily 9 AM: leads with no reply in 3 days</div></div>
+      <div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n rule"><b>Fixed booking rules</b>30-minute calls · Mon–Fri, 10am–6pm IST · never back to back</div></div>
+      <div class="cell row-alt"><div class="n rule" data-s="9"><b>Slot finder (code, not AI)</b>Their time zone → IST, apply the booking rules, pick up to 3 free slots</div></div>
+      <div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n out" data-s="8·b"><b>Follow-up queued</b>No reply yet → agent drafts a gentle nudge later</div></div>
+
+      <!-- Resend -->
+      <div class="actor-cell">Resend<small>email in and out</small></div>
+      <div class="cell"></div>
+      <div class="cell"><div class="n" data-s="3"><b>Inbound reply</b>Webhook gives the reply; matched to the lead by email thread</div></div>
+      <div class="cell"></div><div class="cell"></div><div class="cell"></div>
+      <div class="cell"><div class="n out" data-s="12"><b>Reply sent</b>In the same email thread. Prospect picks a slot → back to step 7</div></div>
+
+      <!-- Zoho CRM -->
+      <div class="actor-cell row-alt">Zoho CRM<small>customer records</small></div>
+      <div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n crm" data-s="4"><b>Lead record</b>Who they are, Lead Status, notes so far</div></div>
+      <div class="cell row-alt"></div><div class="cell row-alt"></div><div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n crm" data-s="14"><b>CRM updated</b>Notes on the lead, Lead Status → "Pre-Qualified", meeting added to Zoho Meetings</div></div>
+
+      <!-- Database -->
+      <div class="actor-cell">Database<small>(System)</small></div>
+      <div class="cell"></div>
+      <div class="cell"></div>
+      <div class="cell"><div class="n loop" id="c2" data-s="5"><b>Retrieve: past corrections</b>3 most similar past replies and how she fixed them</div></div>
+      <div class="cell"></div><div class="cell"></div>
+      <div class="cell"><div class="n loop" id="o4" data-s="15"><b>Capture + Store</b>Reply, tool chosen, agent's draft, her edit or overrule</div></div>
+
+      <!-- Gemini -->
+      <div class="actor-cell row-alt">Gemini API<small>the agent's brain</small></div>
+      <div class="cell row-alt"></div><div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n loop" id="c3" data-s="6"><b>Agent instructions (Apply)</b>Goal: book a 30-min call · tools it may use · rules · lead facts · past corrections</div></div>
+      <div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n ai" data-s="7"><b>Agent: read and decide</b>Intent (meeting / question / not now / away) + times → picks the next tool</div>
+                        <div class="n ai" data-s="10"><b>Draft reply</b>Offers or confirms the time, in their zone and IST</div></div>
+      <div class="cell row-alt"></div>
+
+      <!-- Google Calendar -->
+      <div class="actor-cell">Google Calendar API<small>free slots + booking</small></div>
+      <div class="cell"></div><div class="cell"></div><div class="cell"></div>
+      <div class="cell"><div class="n cal" data-s="8"><b>Check free / busy</b>Growth Lead's Google Calendar, next 14 days</div></div>
+      <div class="cell"></div>
+      <div class="cell"><div class="n out" data-s="13"><b>Meeting booked</b>Re-check the slot is still free → event + Meet link + invite</div></div>
+
+      <!-- Growth Lead / Dashboard -->
+      <div class="actor-cell row-alt">Growth Lead<small>Dashboard (HitL)</small></div>
+      <div class="cell row-alt"></div><div class="cell row-alt"></div><div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n hum" id="p3" data-s="11"><b>Review (HitL)</b>Approve, edit or overrule every reply and every booking</div></div>
+      <div class="cell row-alt"></div>
+      <div class="cell row-alt"><div class="n hum" data-s="8·a"><b>Handed to you</b>Pricing, questions, unclear replies</div>
+                        <div class="n out" data-s="16"><b>Daily record</b>Replies, meetings booked, waiting on you, disagreement score per reply type / week</div></div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i style="display:inline-grid;place-items:center;width:22px;height:22px;border-radius:11px;background:#1d2433;color:#fff;font-size:11.5px;font-weight:700;font-style:normal">1</i>Step order (typical path)</span>
+    <span><svg width="34" height="10"><line x1="0" y1="5" x2="28" y2="5" stroke="#6b5ce0" stroke-width="1.6" stroke-dasharray="5 4"/><path d="M26 1 L33 5 L26 9" fill="none" stroke="#6b5ce0" stroke-width="1.6"/></svg>Feedback loop</span>
+    <span><i class="sw" style="background:#f3f0ff;border-color:#b9b0f2"></i>AI (Gemini)</span>
+    <span><i class="sw" style="background:#f4f6f9;border-color:#aab3c2"></i>Fixed rules (code)</span>
+    <span><i class="sw" style="background:#eaf2fe;border-color:#a9c6f3"></i>Google Calendar</span>
+    <span><i class="sw" style="background:#fff1ec;border-color:#f3b49b"></i>Zoho CRM</span>
+    <span><i class="sw" style="background:#fff6e5;border-color:#f0c97a"></i>Human</span>
+    <span><i class="sw" style="background:#eefaf3;border-color:#9fd8b6"></i>Result</span>
+  </div>
+  <div class="steps">
+    <div><b>1–3 Reply comes in:</b> prospect replies, cron picks it up, Resend hands it over</div>
+    <div><b>4–6 Context:</b> Zoho CRM lead + past corrections go into the agent's instructions</div>
+    <div><b>7 Agent decides</b> the next step: <b>8</b> check Google Calendar, <b>8·a</b> hand to you, or <b>8·b</b> wait</div>
+    <div><b>8–10 Times:</b> Google Calendar free/busy → code finds slots by the rules → agent drafts the reply</div>
+    <div><b>11 You review</b> → <b>12</b> reply sent → they pick a slot → <b>13</b> booked in Google Calendar → <b>14</b> logged in Zoho CRM</div>
+    <div><b>15–16 Learn:</b> every correction is stored and fed back into step 5 (dashed arrows)</div>
+  </div>
+  <div class="note"><b>Why this is an agent, not a pipeline:</b> the order isn't fixed. For each reply the agent decides the next step: check the calendar, offer times, book, hand it to you, or wait and follow up. It repeats until the meeting is booked or handed over.</div>
+</div>
+
+<script>
+function draw() {
+  const wrap = document.getElementById("wrap"), svg = document.getElementById("arrows");
+  const W = wrap.getBoundingClientRect();
+  svg.setAttribute("viewBox", `0 0 ${W.width} ${W.height}`);
+  const box = id => { const r = document.getElementById(id).getBoundingClientRect();
+    return {l:r.left-W.left, r:r.right-W.left, t:r.top-W.top, b:r.bottom-W.top, cx:(r.left+r.right)/2-W.left, cy:(r.top+r.bottom)/2-W.top}; };
+  const p3 = box("p3"), o4 = box("o4"), c2 = box("c2"), c3 = box("c3");
+  const gx = o4.l - 12, r = 8;
+  const st = 'fill="none" stroke="#6b5ce0" stroke-width="1.7" stroke-dasharray="6 4" marker-end="url(#al)"';
+  svg.innerHTML = `<defs><marker id="al" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#6b5ce0"/></marker></defs>
+    <path ${st} d="M${p3.r} ${p3.cy} H${gx - r} Q${gx} ${p3.cy} ${gx} ${p3.cy - r} V${o4.cy + 12 + r} Q${gx} ${o4.cy + 12} ${gx + r} ${o4.cy + 12} H${o4.l - 3}"/>
+    <path ${st} d="M${o4.l} ${o4.cy - 12} H${c2.r + 3}"/>
+    <path ${st} d="M${c2.cx} ${c2.b} V${c3.t - 3}"/>
+    <text x="${(c2.r + o4.l) / 2}" y="${o4.cy - 20}" text-anchor="middle" font-size="12" fill="#6b5ce0" font-weight="600">feedback loop: corrections feed the next reply</text>`;
+}
+window.addEventListener("load", draw);
+window.addEventListener("resize", draw);
+</script>
+</body>
+</html>

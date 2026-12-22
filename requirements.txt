@@ -1,0 +1,6 @@
+requests>=2.31
+beautifulsoup4>=4.12
+PyYAML>=6.0
+google-auth>=2.30
+google-auth-oauthlib>=1.2
+psycopg[binary]>=3.2

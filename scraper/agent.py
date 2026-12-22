@@ -1,0 +1,701 @@
+"""Book Meeting agent (steps 1-16 on docs/agent_component_map.html).
+
+For each customer reply, Gemini decides the next step by calling one of these tools:
+  find_free_slots   Google Calendar free/busy + the booking rules (code)        -> free times
+  draft_reply       a reply; sent automatically when auto-send is on and every check passes,
+                    otherwise kept for the Growth Lead to approve
+  book_meeting      books a time the customer picked from times she already approved
+  hand_to_human     pricing, questions, anything unclear
+  schedule_follow_up  "not now" / no answer: nudge again later
+  close_lead        clearly not interested
+Code checks every tool call (rules, calendar, approvals) before anything happens.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import sqlite3
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import requests
+
+from . import feedback as fb
+from .config import Settings, load_evidence_map
+from .google import Google, GoogleError
+from .zoho import Zoho, ZohoError
+from .slots import allowed, find_slots, label
+from .drafts import first_name, first_name_from_email, set_greeting
+
+log = logging.getLogger("scraper.agent")
+IST = ZoneInfo("Asia/Kolkata")
+GEN_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+MAX_TURNS = 6
+
+AGENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversations (
+  id INTEGER PRIMARY KEY, draft_id INTEGER UNIQUE, company_id INTEGER, company TEXT, customer_email TEXT,
+  customer_name TEXT, customer_title TEXT, subject TEXT, status TEXT DEFAULT 'waiting_reply',
+  offered TEXT DEFAULT '[]', follow_up_at TEXT, hubspot_contact_id TEXT, last_message_id TEXT,
+  booked_at TEXT, meeting TEXT, created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS conv_events (
+  id INTEGER PRIMARY KEY, conv_id INTEGER, at TEXT, kind TEXT, text TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS agent_settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS reply_drafts (
+  id INTEGER PRIMARY KEY, conv_id INTEGER, intent TEXT, subject TEXT, body TEXT, ai_body TEXT,
+  offered TEXT DEFAULT '[]', book_slot TEXT, in_reply_to TEXT, status TEXT DEFAULT 'draft',
+  created_at TEXT, sent_at TEXT, reject_reason TEXT);
+CREATE TABLE IF NOT EXISTS processed_messages (gmail_id TEXT PRIMARY KEY, conv_id INTEGER, at TEXT);
+"""
+
+TOOLS = [{"functionDeclarations": [
+    {"name": "find_free_slots",
+     "description": "Find free meeting times in the Growth Lead's Google Calendar that follow the booking rules. "
+                    "Pass the times the customer asked for as windows (ISO 8601 with UTC offset). "
+                    "Leave windows empty to get the next free options.",
+     "parameters": {"type": "object", "properties": {
+         "windows": {"type": "array", "items": {"type": "object", "properties": {
+             "start": {"type": "string"}, "end": {"type": "string"}}, "required": ["start", "end"]}},
+         "customer_timezone": {"type": "string", "description": "IANA zone, e.g. America/New_York. Asia/Kolkata if unknown."}}}},
+    {"name": "draft_reply",
+     "description": "Write the reply email. It waits for the Growth Lead's approval. Use exact times returned by "
+                    "find_free_slots. If the customer proposed one specific free time, set book_slot to it: "
+                    "it is booked when she approves the reply.",
+     "parameters": {"type": "object", "properties": {
+         "intent": {"type": "string", "enum": ["wants_meeting", "picked_time", "question", "not_now", "follow_up"]},
+         "body": {"type": "string", "description": "Plain text, starts with 'Hi <first name>,', ends with the signature."},
+         "offered_slots": {"type": "array", "items": {"type": "string"}, "description": "ISO start times offered."},
+         "book_slot": {"type": "string", "description": "ISO start time to book once she approves (optional)."}},
+         "required": ["intent", "body"]}},
+    {"name": "book_meeting",
+     "description": "Book the meeting now. Only works for a time the customer picked from times already offered "
+                    "in an approved, sent reply. Otherwise use draft_reply with book_slot.",
+     "parameters": {"type": "object", "properties": {"slot_start": {"type": "string"}}, "required": ["slot_start"]}},
+    {"name": "hand_to_human",
+     "description": "Hand the conversation to the Growth Lead: pricing, product or legal questions, complaints, "
+                    "anything unclear or sensitive. Do not guess answers.",
+     "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}},
+    {"name": "schedule_follow_up",
+     "description": "The customer said 'not now' / later, or there is nothing to answer yet: follow up after N days.",
+     "parameters": {"type": "object", "properties": {"days": {"type": "integer"}, "reason": {"type": "string"}},
+                    "required": ["days", "reason"]}},
+    {"name": "close_lead",
+     "description": "The customer clearly said they are not interested or asked not to be contacted. "
+                    "The code then sends a short, polite thank-you note; do not write one yourself.",
+     "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}},
+]}]
+FINAL = {"draft_reply", "book_meeting", "hand_to_human", "schedule_follow_up", "close_lead"}
+
+
+def _now() -> datetime:
+    return datetime.now(IST)
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    con.executescript(AGENT_SCHEMA)
+
+
+def get_setting(con, key: str, default: str = "") -> str:
+    r = con.execute("SELECT value FROM agent_settings WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else default
+
+
+def set_setting(con, key: str, value: str) -> None:
+    con.execute("INSERT INTO agent_settings(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value))
+    con.commit()
+
+
+def auto_send_on(con) -> bool:
+    return get_setting(con, "auto_send", "1") == "1"
+
+
+def event(con, conv_id: int, kind: str, text: str, data: dict | None = None) -> None:
+    con.execute("INSERT INTO conv_events(conv_id, at, kind, text, data) VALUES (?,?,?,?,?)",
+                (conv_id, _now().isoformat(timespec="seconds"), kind, text, json.dumps(data or {})))
+    con.commit()          # visible on the dashboard right away
+
+
+def _parse(ts: str) -> datetime:
+    d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    return d if d.tzinfo else d.replace(tzinfo=IST)
+
+
+# ── conversations come from sent emails ─────────────────────────────────────
+def sync_conversations(con, s: Settings) -> None:
+    """Every email that was really sent (today: the trial email) gets a conversation to watch."""
+    for d in con.execute("SELECT * FROM drafts WHERE status='sent' AND sent_at IS NOT NULL"):
+        if con.execute("SELECT 1 FROM conversations WHERE draft_id=?", (d["id"],)).fetchone():
+            continue
+        based_on = d["to_email"] if d["company_id"] == 0 else ""
+        c = con.execute("SELECT * FROM companies WHERE id=? OR name=? OR domain=?",
+                        (d["company_id"], based_on, based_on)).fetchone()
+        k = con.execute("SELECT * FROM contacts WHERE company_id=? AND run_id=? AND email IS NOT NULL",
+                        (c["id"], c["last_run_id"])).fetchone() if c else None
+        to = s.test_recipient if d["company_id"] == 0 else (k["email"] if k else "")
+        who = (k["name"] if k else "") or ""
+        if d["company_id"] == 0:          # trial: the person is the test recipient, not the lead it was copied from
+            who = _name_for(to)
+        con.execute("""INSERT INTO conversations(draft_id, company_id, company, customer_email, customer_name,
+                         customer_title, subject, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (d["id"], c["id"] if c else 0, (c["name"] or c["domain"]) if c else "Trial", to,
+                     who, (k["title"] if k else "") or "", d["subject"],
+                     d["sent_at"], d["sent_at"]))
+        cid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
+        event(con, cid, "sent", f"First email sent: \"{d['subject']}\"", {"body": d["body"]})
+    con.commit()
+
+
+# ── step 1-3: check Gmail for replies ───────────────────────────────────────
+def check_inbox(con, s: Settings) -> dict:
+    ensure_schema(con)
+    sync_conversations(con, s)
+    convs = con.execute("SELECT * FROM conversations WHERE status != 'deleted'").fetchall()
+    if not convs:
+        return {"new_replies": 0, "note": "No sent emails to watch yet."}
+    g = Google()
+    new = 0
+    done = {r[0] for r in con.execute("SELECT gmail_id FROM processed_messages")}
+    for c in convs:
+        for m in g.find_replies(c["subject"], skip=done):
+            if con.execute("SELECT 1 FROM processed_messages WHERE gmail_id=?", (m["gmail_id"],)).fetchone():
+                continue
+            if c["customer_email"] and m["from"].lower() != c["customer_email"].lower():
+                continue
+            con.execute("INSERT INTO processed_messages VALUES (?,?,?)", (m["gmail_id"], c["id"], _now().isoformat()))
+            if m.get("from_name") and "@" not in m["from_name"]:   # the name they sign their emails with
+                con.execute("UPDATE conversations SET customer_name=? WHERE id=?", (m["from_name"], c["id"]))
+            con.execute("UPDATE conversations SET last_message_id=?, updated_at=? WHERE id=?",
+                        (m["message_id"], _now().isoformat(), c["id"]))
+            event(con, c["id"], "reply_in", m["text"] or "(empty reply)", {"from": m["from"], "date": m["date"]})
+            con.commit()
+            new += 1
+            run_agent(con, s, con.execute("SELECT * FROM conversations WHERE id=?", (c["id"],)).fetchone(),
+                      m["text"])
+    # 8·b: follow-ups that are due
+    for c in con.execute("SELECT * FROM conversations WHERE status='follow_up' AND follow_up_at <= ?",
+                         (_now().isoformat(),)).fetchall():
+        event(con, c["id"], "note", "Follow-up is due: no new reply.")
+        run_agent(con, s, c, "(No reply from the customer since our last email. Write a short, friendly follow-up.)")
+    con.commit()
+    return {"new_replies": new}
+
+
+def delete_conversation(con, conv_id: int) -> dict:
+    """Hide a conversation and stop watching it. Kept in the database (status 'deleted'), so the sent
+    email does not come back as a new conversation. Calendar events and Zoho CRM records are not touched."""
+    c = con.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
+    if not c:
+        return {"error": "Conversation not found."}
+    con.execute("UPDATE conversations SET status='deleted', updated_at=? WHERE id=?", (_now().isoformat(), conv_id))
+    con.execute("UPDATE reply_drafts SET status='rejected' WHERE conv_id=? AND status='draft'", (conv_id,))
+    event(con, conv_id, "note", "You deleted this conversation")
+    con.commit()
+    return {"ok": True}
+
+
+def simulate_reply(con, s: Settings, conv_id: int, text: str) -> None:
+    """Testing aid: run the agent on a typed reply as if it came from Gmail."""
+    c = con.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
+    event(con, conv_id, "reply_in", text, {"from": c["customer_email"], "simulated": True})
+    con.commit()
+    run_agent(con, s, c, text)
+
+
+# ── step 4-7: context + agent loop ──────────────────────────────────────────
+def crm_context(con, c, s: Settings) -> dict:
+    try:
+        hs = Zoho()
+        first, _, last = (c["customer_name"] or "").partition(" ")
+        ctx = hs.context(c["customer_email"], first, last, c["company"], c["customer_title"])
+        con.execute("UPDATE conversations SET hubspot_contact_id=? WHERE id=?", (ctx["contact_id"], c["id"]))
+        return ctx
+    except ZohoError as e:
+        return {"error": str(e)}
+
+
+def history(con, conv_id: int) -> str:
+    lines = []
+    for e in con.execute("SELECT * FROM conv_events WHERE conv_id=? AND kind IN ('sent','reply_in','reply_sent','booked') ORDER BY id",
+                         (conv_id,)):
+        d = json.loads(e["data"] or "{}")
+        who = {"sent": "WE SENT", "reply_in": "CUSTOMER", "reply_sent": "WE SENT", "booked": "BOOKED"}[e["kind"]]
+        lines.append(f"[{e['at'][:16]}] {who}: {d.get('body') or e['text']}")
+    return "\n\n".join(lines)
+
+
+def build_prompt(c, hs: dict, offered: list[str], examples: list[dict], rules: dict, fixed_rules: list[str]) -> str:
+    now = _now()
+    offered_txt = "\n".join(f"- {o} ({label(_parse(o))})" for o in offered) or "(none yet)"
+    past = "\n".join(_example(r) for r in examples) or "(none yet)"
+    return f"""You are Sprinto's meeting-booking assistant, working for the Growth Lead. Sprinto automates the work of
+getting and staying audit-ready (SOC 2, ISO 27001, GDPR). Your goal: turn this reply into a booked 30-minute call,
+or hand it to the Growth Lead when a human should answer.
+
+Now: {now.strftime('%A %d %B %Y, %H:%M')} IST (Asia/Kolkata).
+
+BOOKING RULES (code enforces them; always get times from find_free_slots, never invent times):
+- {rules['meeting_minutes']}-minute calls, {', '.join(rules['days'])}, {rules['day_start']}-{rules['day_end']} IST, never back to back.
+
+REPLY RULES (fixed):
+{chr(10).join('- ' + r for r in fixed_rules)}
+
+HOW TO DECIDE:
+- Wants a call and names a day/time -> find_free_slots with those windows -> draft_reply.
+- Picks one of the times already offered (listed below) -> book_meeting with that exact time.
+- Wants a call, no time -> find_free_slots with no windows -> draft_reply offering 2-3 times.
+- Pricing, product, security or legal questions, or anything unclear -> hand_to_human.
+- "Not now", "next quarter", out of office -> schedule_follow_up (no email needed now).
+- Clearly not interested (no thanks, not a priority, already have a tool, stop emailing) -> close_lead.
+  A short thank-you note is sent for you, so do not draft one.
+Finish with exactly one of: draft_reply, book_meeting, hand_to_human, schedule_follow_up, close_lead.
+
+CUSTOMER: {c['customer_name'] or 'unknown'} ({c['customer_title'] or 'role unknown'}) at {c['company']}, email {c['customer_email']}
+ZOHO CRM: {json.dumps(hs)[:800]}
+TIMES ALREADY OFFERED IN APPROVED, SENT REPLIES:
+{offered_txt}
+
+CONVERSATION SO FAR:
+{{history_placeholder}}
+
+HOW THE GROWTH LEAD CORRECTED SIMILAR REPLIES BEFORE (follow her style; the rules above still win):
+{past}"""
+
+
+def _example(r: dict) -> str:
+    if r["action"] == "rejected":
+        return f"- [{r['role']}] She REJECTED: {r['reason'] or 'no reason'}. Draft was:\n{fb._indent(r['ai_body'])}"
+    if r["action"] == "approved":
+        return f"- [{r['role']}] She approved as written:\n{fb._indent(r['ai_body'])}"
+    return f"- [{r['role']}] AI wrote:\n{fb._indent(fb.strip_signature(r['ai_body']))}\n  She changed it to:\n{fb._indent(fb.strip_signature(r['final_body']))}"
+
+
+def gemini(s: Settings, system: str, contents: list) -> dict:
+    import time
+    for attempt in range(4):
+        r = requests.post(GEN_URL.format(model=s.gemini_model), timeout=90,
+                          headers={"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"},
+                          json={"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
+                                "tools": TOOLS, "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
+                                "generationConfig": {"temperature": 0.2}})
+        if r.status_code in (429, 500, 503) and attempt < 3:
+            time.sleep(3 * (attempt + 1))      # busy model: wait and try again
+            continue
+        break
+    if r.status_code >= 400:
+        raise RuntimeError(f"Gemini {r.status_code}: {r.text[:200]}")
+    return r.json()["candidates"][0]["content"]
+
+
+def run_agent(con, s: Settings, c, reply_text: str) -> str:
+    """Steps 4-10 (+8a/8b, 13): returns the final tool the agent chose."""
+    em = load_evidence_map()
+    rules, fixed = em["booking"], em["booking"]["reply_rules"]
+    hs = crm_context(con, c, s)
+    event(con, c["id"], "tool", "Looked up the customer in Zoho CRM" if "error" not in hs else f"Zoho CRM skipped: {hs['error']}", hs)
+    _crm(c, lambda h, cid: h.log_note(cid, f"Reply received from {c['customer_email']}:\n{reply_text[:1500]}"))
+    offered = json.loads(c["offered"] or "[]")
+    q = {"role": "Reply", "signals": [], "embedding": None, "context": f"Customer reply: {reply_text[:500]}"}
+    q["embedding"] = fb.embed(q["context"], s.gemini_api_key)
+    examples = fb.retrieve(con, q, em["feedback"]["retrieve_k"], kind="reply")
+    if examples:
+        event(con, c["id"], "tool", f"Used {len(examples)} past correction(s) from you",
+              {"from": [f"{e['company']}: {e['action']}" for e in examples]})
+    system = build_prompt(c, hs, offered, examples, rules, fixed).replace("{history_placeholder}", history(con, c["id"]))
+    contents = [{"role": "user", "parts": [{"text": f"New customer reply:\n\"\"\"\n{reply_text}\n\"\"\"\nDecide the next step."}]}]
+    state = {"found": []}
+    if not s.gemini_api_key:
+        _final(con, c, "hand_to_human", {"reason": "Gemini key missing: please answer this reply yourself."}, state, s, rules)
+        con.commit()
+        return "hand_to_human"
+    for _ in range(MAX_TURNS):
+        try:
+            content = gemini(s, system, contents)
+        except Exception as e:
+            event(con, c["id"], "error", f"Gemini failed: {e}")
+            _final(con, c, "hand_to_human", {"reason": "The AI could not process this reply."}, state, s, rules)
+            con.commit()
+            return "hand_to_human"
+        contents.append(content)
+        calls = [p["functionCall"] for p in content.get("parts", []) if "functionCall" in p]
+        if not calls:
+            contents.append({"role": "user", "parts": [{"text": "Call one of the tools."}]})
+            continue
+        responses = []
+        for call in calls:
+            name, args = call["name"], call.get("args", {}) or {}
+            if name == "find_free_slots":
+                res = _tool_find(con, c, args, state, rules)
+            elif name in FINAL:
+                res = _final(con, c, name, args, state, s, rules)
+                if res.get("done"):
+                    con.commit()
+                    return name
+            else:
+                res = {"error": f"unknown tool {name}"}
+            responses.append({"functionResponse": {"name": name, "response": res}})
+        contents.append({"role": "user", "parts": responses})
+    event(con, c["id"], "error", "The agent did not finish in time.")
+    _final(con, c, "hand_to_human", {"reason": "The agent could not decide; please take a look."}, state, s, rules)
+    con.commit()
+    return "hand_to_human"
+
+
+# ── tools (code checks every call) ──────────────────────────────────────────
+def _busy(rules) -> list:
+    now = _now()
+    return Google().busy(now, now + timedelta(days=rules["look_ahead_days"] + 1))
+
+
+def _tool_find(con, c, args, state, rules) -> dict:
+    try:
+        busy = _busy(rules)
+    except GoogleError as e:
+        event(con, c["id"], "error", f"Calendar check failed: {e}")
+        return {"error": str(e)}
+    windows = []
+    for w in args.get("windows") or []:
+        try:
+            windows.append((_parse(w["start"]), _parse(w["end"])))
+        except Exception:
+            pass
+    slots = find_slots(rules, busy, _now(), windows=windows or None)
+    if windows and not slots:
+        alt = find_slots(rules, busy, _now())
+        state["found"] += [x.isoformat() for x in alt]
+        event(con, c["id"], "tool", "Checked Google Calendar: asked-for time not free; found other options",
+              {"slots": [label(x, args.get("customer_timezone")) for x in alt]})
+        return {"requested_times_free": False, "other_free_slots": [{"start": x.isoformat(), "label": label(x, args.get("customer_timezone"))} for x in alt]}
+    state["found"] += [x.isoformat() for x in slots]
+    event(con, c["id"], "tool", f"Checked Google Calendar: {len(slots)} free slot(s) that follow the rules",
+          {"slots": [label(x, args.get("customer_timezone")) for x in slots]})
+    return {"free_slots": [{"start": x.isoformat(), "label": label(x, args.get("customer_timezone"))} for x in slots]}
+
+
+def _same(a: str, b: str) -> bool:
+    try:
+        return _parse(a) == _parse(b)
+    except Exception:
+        return False
+
+
+def _final(con, c, name, args, state, s: Settings, rules) -> dict:
+    cid = c["id"]
+    if name == "draft_reply":
+        body = (args.get("body") or "").strip()
+        offered = [o for o in (args.get("offered_slots") or [])]
+        bad = [o for o in offered + ([args["book_slot"]] if args.get("book_slot") else [])
+               if not any(_same(o, f) for f in state["found"])]
+        if bad:
+            return {"error": "Use only exact start times returned by find_free_slots.", "not_found": bad}
+        body = set_greeting(body, first_name(c["customer_name"], c["customer_email"]))
+        intent = args.get("intent", "")
+        if args.get("book_slot"):
+            body = confirmation_body(c, _parse(args["book_slot"]), rules["meeting_minutes"],
+                                     get_setting(con, "signer_name").strip())
+            intent = "confirm"
+        problems = reply_rule_problems(body)
+        if problems:
+            return {"error": "Fix these rules: " + "; ".join(problems)}
+        subject = c["subject"] if c["subject"].lower().startswith("re:") else f"Re: {c['subject']}"
+        signer = get_setting(con, "signer_name").strip()
+        auto = auto_send_on(con) and bool(signer)
+        if auto:
+            body = re.sub(r"\[your name\]", _nice_name(signer), body, flags=re.I)
+        cur = con.execute("""INSERT INTO reply_drafts(conv_id, intent, subject, body, ai_body, offered, book_slot,
+                         in_reply_to, created_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (cid, intent, subject, body, body, json.dumps(offered),
+                     args.get("book_slot") or None, c["last_message_id"] or "", _now().isoformat()))
+        con.execute("UPDATE conversations SET status='waiting_you', updated_at=? WHERE id=?", (_now().isoformat(), cid))
+        _crm(c, lambda h, hid: h.set_status(hid, "replied"))
+        if auto:
+            event(con, cid, "decision", "Wrote a reply; every check passed, so it is sent automatically", {"intent": args.get("intent")})
+            res = send_reply(con, s, cur.lastrowid, subject, body, by="agent")
+            if res.get("error"):     # could not send: leave it for her to approve
+                con.execute("UPDATE conversations SET status='waiting_you', updated_at=? WHERE id=?", (_now().isoformat(), cid))
+                event(con, cid, "error", f"Automatic send failed, so it waits for you: {res['error']}")
+            return {"done": True, "tool": name}
+        event(con, cid, "decision", ("Drafted a reply for your approval" if not auto_send_on(con)
+                                     else "Drafted a reply; not sent automatically because your name is not set on the dashboard")
+              + (f" (will book {label(_parse(args['book_slot']))} when you send it)" if args.get("book_slot") else ""),
+              {"intent": args.get("intent")})
+        return {"done": True, "tool": name}
+    if name == "book_meeting":
+        slot = args.get("slot_start", "")
+        offered = json.loads(c["offered"] or "[]")
+        if not any(_same(slot, o) for o in offered):
+            return {"error": "That time was not offered in an approved reply. Use find_free_slots and draft_reply with book_slot."}
+        res = book(con, s, c, _parse(slot), rules, how="automatically (customer picked an approved time)")
+        if not res.get("ok"):
+            return {"error": res["error"]}
+        _send_confirmation(con, s, con.execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone(),
+                           _parse(slot), rules)
+        return {"done": True, "tool": name}
+    if name == "hand_to_human":
+        con.execute("UPDATE conversations SET status='handed_to_you', updated_at=? WHERE id=?", (_now().isoformat(), cid))
+        event(con, cid, "decision", f"Handed to you: {args.get('reason', '')}")
+        _crm(c, lambda h, hid: (h.set_status(hid, "handed_over"),
+                                     h.log_note(hid, f"Agent handed this to the Growth Lead: {args.get('reason', '')}")))
+        return {"done": True, "tool": name}
+    if name == "schedule_follow_up":
+        days = max(1, min(int(args.get("days") or rules["follow_up_after_days"]), 120))
+        when = (_now() + timedelta(days=days)).replace(hour=11, minute=0, second=0, microsecond=0)
+        while when.weekday() >= 5:          # follow-ups go out on weekdays
+            when += timedelta(days=1)
+        con.execute("UPDATE conversations SET status='follow_up', follow_up_at=?, updated_at=? WHERE id=?",
+                    (when.isoformat(), _now().isoformat(), cid))
+        event(con, cid, "decision", f"Will follow up on {when.strftime('%a %d %b')}: {args.get('reason', '')}")
+        _crm(c, lambda h, hid: (h.set_status(hid, "not_now"),
+                                     h.log_note(hid, f"Agent: follow up on {when.date()}. {args.get('reason', '')}")))
+        return {"done": True, "tool": name}
+    if name == "close_lead":
+        already = con.execute("SELECT 1 FROM reply_drafts WHERE conv_id=? AND intent='goodbye' AND status='sent'",
+                              (cid,)).fetchone()
+        con.execute("UPDATE conversations SET status='closed', updated_at=? WHERE id=?", (_now().isoformat(), cid))
+        event(con, cid, "decision", f"Not interested, so the lead is closed: {args.get('reason', '')}")
+        _crm(c, lambda h, hid: (h.set_status(hid, "not_interested"), h.log_note(hid, f"Agent closed the lead: {args.get('reason', '')}")))
+        if not already:          # one thank-you note per conversation, never more
+            _send_goodbye(con, s, c)
+        return {"done": True, "tool": name}
+    return {"error": "unknown"}
+
+
+def _name_for(email: str) -> str:
+    """Full name seen in your Gmail for this address, else the first name from the address itself."""
+    try:
+        return Google().display_name(email) or first_name_from_email(email)
+    except Exception:
+        return first_name_from_email(email)
+
+
+def goodbye_body(c, signer: str) -> str:
+    """The polite note sent when a customer is not interested. Written by code, so it is always the same tone."""
+    company = c["company"] if c["company"] and c["company"] != "Trial" else ""
+    return set_greeting("\n\n".join([
+        "Hi,",
+        "Thank you for taking the time to reply, I really appreciate it.",
+        "No worries at all. Whenever the timing feels right, just reply to this email and we can pick it up from there.",
+        f"Wishing you and the {company} team all the best!" if company else "Wishing you all the best!",
+        f"{_nice_name(signer) or '[Your name]'}\nGrowth Lead, Sprinto",
+    ]), first_name(c["customer_name"], c["customer_email"]))
+
+
+def _long_time(dt: datetime) -> str:
+    """'Wednesday, 30 December at 10:00 AM IST'."""
+    ist = dt.astimezone(ZoneInfo("Asia/Kolkata"))
+    return ist.strftime("%A, %-d %B at %-I:%M %p IST")
+
+
+_INVITE_LINE = ("You'll get a Google Calendar invite with the Google Meet link in a moment. If the time stops working "
+                "for you, just reply to this email and I'll find another slot.")
+
+
+def with_meet_link(body: str, meet: str) -> str:
+    """Put the Meet link in the email itself, so the customer has it even if Google's invite is filtered."""
+    if not meet or meet in body:
+        return body
+    return body.replace(_INVITE_LINE, f"Google Meet link: {meet}\n\nA Google Calendar invite is on its way too. "
+                        "If the time stops working for you, just reply to this email and I'll find another slot.")
+
+
+def confirmation_body(c, start: datetime, minutes: int, signer: str, meet: str = "") -> str:
+    """Sent right after the agent books the time the customer picked. Written by code, so the time
+    in the email is always exactly the time in the calendar."""
+    body = set_greeting("\n\n".join([
+        "Hi,",
+        f"Sure! Your meeting is booked for {_long_time(start)} ({minutes} minutes).",
+        _INVITE_LINE,
+        "Looking forward to speaking with you!",
+        f"{_nice_name(signer) or '[Your name]'}\nGrowth Lead, Sprinto",
+    ]), first_name(c["customer_name"], c["customer_email"]))
+    return with_meet_link(body, meet)
+
+
+def _send_confirmation(con, s: Settings, c, start: datetime, rules: dict) -> None:
+    """Confirmation email: sent automatically when auto-send is on and your name is set, otherwise left for you."""
+    cid = c["id"]
+    signer = get_setting(con, "signer_name").strip()
+    meet = (json.loads(c["meeting"]) if c["meeting"] else {}).get("meet", "")
+    body = confirmation_body(c, start, rules["meeting_minutes"], signer, meet)
+    subject = c["subject"] if c["subject"].lower().startswith("re:") else f"Re: {c['subject']}"
+    cur = con.execute("""INSERT INTO reply_drafts(conv_id, intent, subject, body, ai_body, offered, in_reply_to, created_at)
+                         VALUES (?,?,?,?,?,?,?,?)""", (cid, "confirm", subject, body, body, "[]",
+                                                       c["last_message_id"] or "", _now().isoformat()))
+    con.commit()
+    if auto_send_on(con) and signer:
+        res = send_reply(con, s, cur.lastrowid, subject, body, by="agent")
+        if res.get("error"):
+            event(con, cid, "error", f"Could not send the booking confirmation, so it waits for you: {res['error']}")
+    else:
+        event(con, cid, "decision", "Wrote a booking confirmation for you to send"
+              + ("" if auto_send_on(con) else " (auto-send is off)"))
+
+
+def _nice_name(name: str) -> str:
+    """'shaily jain' -> 'Shaily Jain' for the signature."""
+    return " ".join(w[:1].upper() + w[1:] for w in (name or "").split())
+
+
+def _send_goodbye(con, s: Settings, c) -> None:
+    """Thank-you note: sent automatically when auto-send is on and your name is set, otherwise left for you."""
+    cid = c["id"]
+    signer = get_setting(con, "signer_name").strip()
+    body = goodbye_body(c, signer)
+    subject = c["subject"] if c["subject"].lower().startswith("re:") else f"Re: {c['subject']}"
+    cur = con.execute("""INSERT INTO reply_drafts(conv_id, intent, subject, body, ai_body, offered, in_reply_to, created_at)
+                         VALUES (?,?,?,?,?,?,?,?)""", (cid, "goodbye", subject, body, body, "[]",
+                                                       c["last_message_id"] or "", _now().isoformat()))
+    if auto_send_on(con) and signer:
+        res = send_reply(con, s, cur.lastrowid, subject, body, by="agent")
+        if res.get("error"):
+            event(con, cid, "error", f"Could not send the thank-you note, so it waits for you: {res['error']}")
+    else:
+        event(con, cid, "decision", "Wrote a short thank-you note for you to send"
+              + ("" if auto_send_on(con) else " (auto-send is off)"))
+    con.commit()
+
+
+def reply_rule_problems(body: str) -> list[str]:
+    out = []
+    if not re.match(r"(hi|hello|dear|hey)\b", body, re.I):
+        out.append("start with 'Hi <name>,'")
+    if len(fb.strip_signature(body).split()) > 80:
+        out.append("at most 70 words")
+    if not re.search(r"growth lead, sprinto\s*$", body.strip(), re.I):
+        out.append('end with the signature "[Your name]" / "Growth Lead, Sprinto"')
+    if re.search(r"\b(sprinto|we)\b[^.?!]{0,30}\b(issue|grant|award|give you)\w*\b[^.?!]{0,30}(certif|soc ?2|iso)", body, re.I):
+        out.append("never say Sprinto issues certificates")
+    return out
+
+
+# ── step 13-14: book + update Zoho CRM ───────────────────────────────────────
+def book(con, s: Settings, c, start: datetime, rules: dict, how: str) -> dict:
+    end = start + timedelta(minutes=rules["meeting_minutes"])
+    try:
+        busy = _busy(rules)
+    except GoogleError as e:
+        return {"error": f"Calendar check failed: {e}"}
+    why = allowed(start, rules, busy, _now())        # re-check right before booking
+    if why:
+        event(con, c["id"], "error", f"Could not book {label(start)}: {why}")
+        return {"error": f"That time can no longer be booked: {why}. Offer new times."}
+    try:
+        ev = Google().book(start, end, f"Sprinto <> {c['company']}: 30-min intro",
+                           f"Intro call with {c['customer_name'] or c['customer_email']} ({c['company']}).\nBooked by the Sprinto assistant.",
+                           c["customer_email"])
+    except GoogleError as e:
+        return {"error": str(e)}
+    con.execute("UPDATE conversations SET status='booked', booked_at=?, meeting=?, updated_at=? WHERE id=?",
+                (start.isoformat(), json.dumps(ev | {"start": start.isoformat()}), _now().isoformat(), c["id"]))
+    event(con, c["id"], "booked", f"Meeting booked {how}: {label(start)}", ev | {"body": f"Meeting booked for {label(start)}"})
+    _crm(c, lambda h, hid: (h.set_status(hid, "meeting_booked"),
+                            h.log_meeting(hid, start, end, f"Sprinto <> {c['company']}: 30-min intro", ev.get("meet", "")),
+                                h.log_note(hid, f"Meeting booked: {label(start)}. Meet: {ev.get('meet', '')}")))
+    con.commit()
+    return {"ok": True, "event": ev}
+
+
+def _crm(c, fn) -> None:
+    """Best effort: the agent keeps working if Zoho CRM is not connected."""
+    try:
+        h = Zoho()
+        cid = c["hubspot_contact_id"] if "hubspot_contact_id" in c.keys() and c["hubspot_contact_id"] else \
+            h.ensure_contact(c["customer_email"], company=c["company"])["id"]
+        fn(h, cid)
+    except (ZohoError, Exception) as e:   # never block a reply on the CRM
+        log.warning("Zoho CRM step skipped: %s", e)
+
+
+# ── step 11-12: the Growth Lead approves, edits or rejects a reply ──────────
+def approve_reply(con, s: Settings, draft_id: int, subject: str, body: str) -> dict:
+    return send_reply(con, s, draft_id, subject, body, by="you")
+
+
+def send_reply(con, s: Settings, draft_id: int, subject: str, body: str, by: str = "you") -> dict:
+    """Send a reply draft. by='you': she pressed Send (counts as feedback). by='agent': auto-send."""
+    from .mailer import SendError, send_trial_email
+    d = con.execute("SELECT * FROM reply_drafts WHERE id=?", (draft_id,)).fetchone()
+    if not d or d["status"] != "draft":
+        return {"error": "This reply is not waiting for approval."}
+    c = con.execute("SELECT * FROM conversations WHERE id=?", (d["conv_id"],)).fetchone()
+    con.execute("UPDATE reply_drafts SET subject=?, body=? WHERE id=?", (subject, body, draft_id))
+    booked = None
+    if d["book_slot"]:   # book first: the email never says "booked" unless it really is
+        booked = book(con, s, c, _parse(d["book_slot"]), load_evidence_map()["booking"],
+                      how="automatically" if by == "agent" else "after your approval")
+        if booked.get("error"):
+            con.commit()
+            return {"error": f"Could not book that time, so nothing was sent: {booked['error']}"}
+        c = con.execute("SELECT * FROM conversations WHERE id=?", (c["id"],)).fetchone()
+        body = with_meet_link(body, (booked.get("event") or {}).get("meet", ""))
+        con.execute("UPDATE reply_drafts SET body=? WHERE id=?", (body, draft_id))
+    try:      # locked to the allow list inside send_trial_email
+        sent_id = send_trial_email(s, c["customer_email"], subject, body,
+                                   {"In-Reply-To": d["in_reply_to"], "References": d["in_reply_to"]}) or ""
+    except SendError as e:
+        return {"error": str(e)}
+    if sent_id.startswith("gmail:"):   # our own reply sits in the same Gmail: never treat it as the customer's
+        con.execute("INSERT OR IGNORE INTO processed_messages VALUES (?,?,?)",
+                    (sent_id[6:], c["id"], _now().isoformat()))
+    offered = json.loads(c["offered"] or "[]") + json.loads(d["offered"] or "[]")
+    con.execute("UPDATE reply_drafts SET status='sent', sent_at=? WHERE id=?", (_now().isoformat(), draft_id))
+    con.execute("UPDATE conversations SET status='waiting_reply', offered=?, updated_at=? WHERE id=?",
+                (json.dumps(offered), _now().isoformat(), c["id"]))
+    if d["intent"] == "goodbye":
+        con.execute("UPDATE conversations SET status='closed', updated_at=? WHERE id=?", (_now().isoformat(), c["id"]))
+    if d["intent"] == "confirm" or booked:   # the meeting is booked: nothing more to wait for
+        con.execute("UPDATE conversations SET status='booked', updated_at=? WHERE id=?", (_now().isoformat(), c["id"]))
+    if by == "agent":
+        event(con, c["id"], "reply_sent", {"goodbye": "The agent sent a thank-you note automatically",
+                                           "confirm": "The agent sent the booking confirmation automatically"}
+              .get(d["intent"], "The agent sent this reply automatically"), {"body": body})
+        res = {}
+    else:
+        event(con, c["id"], "reply_sent", "You approved and sent the reply", {"body": body})
+        res = _capture(con, s, d, c, subject, body, "approved")
+    _crm(c, lambda h, hid: h.log_note(hid, f"Reply sent:\n{body[:1500]}"))
+    if booked:
+        res["booking"] = "booked"
+    con.commit()
+    return {"ok": True} | res
+
+
+def reject_reply(con, s: Settings, draft_id: int, reason: str) -> dict:
+    d = con.execute("SELECT * FROM reply_drafts WHERE id=?", (draft_id,)).fetchone()
+    if not d or d["status"] != "draft":
+        return {"error": "This reply is not waiting for approval."}
+    c = con.execute("SELECT * FROM conversations WHERE id=?", (d["conv_id"],)).fetchone()
+    con.execute("UPDATE reply_drafts SET status='rejected', reject_reason=? WHERE id=?", (reason, draft_id))
+    con.execute("UPDATE conversations SET status='handed_to_you', updated_at=? WHERE id=?", (_now().isoformat(), c["id"]))
+    event(con, c["id"], "decision", f"You rejected the agent's reply: {reason or 'no reason'}")
+    res = _capture(con, s, d, c, d["subject"], d["body"], "rejected", reason)
+    con.commit()
+    return {"ok": True} | res
+
+
+def redraft(con, s: Settings, conv_id: int) -> str:
+    """Run the agent again on the latest customer reply (after a rejection)."""
+    c = con.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
+    last = con.execute("SELECT text FROM conv_events WHERE conv_id=? AND kind='reply_in' ORDER BY id DESC LIMIT 1",
+                       (conv_id,)).fetchone()
+    con.execute("UPDATE reply_drafts SET status='replaced' WHERE conv_id=? AND status='draft'", (conv_id,))
+    return run_agent(con, s, c, last["text"] if last else "(no reply text)")
+
+
+def _capture(con, s, d, c, subject, body, action, reason="") -> dict:
+    """Feedback loop step 15: what the agent wrote vs what she sent (or why she rejected it)."""
+    last = con.execute("SELECT text FROM conv_events WHERE conv_id=? AND kind='reply_in' ORDER BY id DESC LIMIT 1",
+                       (c["id"],)).fetchone()
+    ctx = {"company": c["company"], "role": "Reply · " + (d["intent"] or "other").replace("_", " "),
+           "signals": [], "funding_round": None}
+    rec = fb.record(con, draft={"id": d["id"], "company_id": c["company_id"], "ai_subject": d["subject"],
+                                "ai_body": d["ai_body"], "subject": subject, "body": body},
+                    ctx=ctx, action=action, reason=reason, api_key=s.gemini_api_key,
+                    now=_now().isoformat(timespec="seconds"), kind="reply")
+    # retrieval for replies matches on the customer's words
+    text = f"Customer reply: {(last['text'] if last else '')[:500]}"
+    vec = fb.embed(text, s.gemini_api_key)
+    con.execute("UPDATE feedback SET context=?, embedding=? WHERE kind='reply' AND draft_id=?",
+                (text, json.dumps(vec) if vec else None, d["id"]))
+    return rec

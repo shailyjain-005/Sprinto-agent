@@ -1,0 +1,13 @@
+.venv/
+.env
+data/
+output/
+logs/
+__pycache__/
+secrets/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+.env.*
+!.env.example

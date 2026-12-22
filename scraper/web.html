@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lead Dashboard</title>
+<style>
+  *{box-sizing:border-box}
+  :root{
+    --ink:#14141b;--ink2:#3d3d48;--muted:#71717d;--faint:#a1a1ab;--line:#e8e8ee;--line2:#f1f1f5;
+    --bg:#f6f6f9;--card:#fff;--side:#fbfbfd;
+    --brand:#5b4fe0;--brand-d:#4337c4;--brand-soft:#efedfe;--brand-line:#d9d5fb;
+    --good:#16794a;--good-soft:#e6f6ee;--warn:#9a5b00;--warn-soft:#fff4df;--bad:#c93333;--bad-soft:#fdeeee;--blue:#1c5d99;--blue-soft:#e6f0fb;
+    --r:14px;--shadow:0 1px 2px rgba(20,20,40,.04),0 4px 16px rgba(20,20,40,.04)}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--ink);font:14.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+  button{font:inherit;cursor:pointer;color:inherit}
+  input,textarea,select{font:inherit;color:inherit}
+  svg{flex:none}
+  .muted{color:var(--muted)} .faint{color:var(--faint)} .small{font-size:12.5px}
+  [hidden]{display:none!important}
+
+  /* ── shell ───────────────────────────── */
+  .app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
+  .side{background:var(--side);border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column;gap:4px;position:sticky;top:0;height:100vh}
+  .brand{display:flex;align-items:center;gap:10px;padding:4px 10px 18px}
+  .logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(135deg,#6d5ff0,#4337c4);display:grid;place-items:center;color:#fff;flex:none}
+  .brand b{display:block;font-size:15px;line-height:1.2} .brand span{font-size:12px;color:var(--muted)}
+  .nav{display:flex;align-items:center;gap:11px;width:100%;border:0;background:none;padding:9px 10px;border-radius:9px;color:var(--ink2);font-weight:500;text-align:left}
+  .nav:hover{background:#f0f0f5}
+  .nav.on{background:var(--brand-soft);color:var(--brand-d);font-weight:600}
+  .nav .cnt{margin-left:auto;background:var(--bad);color:#fff;font-size:11px;font-weight:700;border-radius:99px;padding:1px 7px;min-width:20px;text-align:center}
+  .nav .cnt:empty{display:none}
+  .navsep{height:1px;background:var(--line);margin:10px 6px}
+  .sysbox{margin-top:auto;border:1px solid var(--line);background:#fff;border-radius:12px;padding:12px;font-size:12.5px;cursor:pointer}
+  .sysbox:hover{border-color:var(--brand-line)}
+  .sysbox .t{font-weight:600;font-size:11px;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em}
+  .sysrow{display:flex;align-items:center;gap:7px;padding:2px 0}
+  .dot{width:8px;height:8px;border-radius:50%;background:#d0d0d8;flex:none} .dot.ok{background:#22a35c} .dot.no{background:var(--bad)}
+  .main{min-width:0}
+  .view{max-width:1160px;margin:0 auto;padding:28px 32px 80px}
+  .vhead{display:flex;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+  .vhead h1{font-size:24px;font-weight:700;margin:0;letter-spacing:-.01em}
+  .vhead p{margin:3px 0 0;color:var(--muted);max-width:680px}
+  .vhead .act{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+
+  /* ── basics ──────────────────────────── */
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--shadow)}
+  .btn{display:inline-flex;align-items:center;gap:7px;border-radius:9px;padding:8px 14px;font-weight:600;font-size:13.5px;border:1px solid var(--line);background:#fff;white-space:nowrap;text-decoration:none;color:var(--ink)}
+  .btn:hover{border-color:#cfcfd8}
+  .btn.pri{background:var(--brand);border-color:var(--brand);color:#fff} .btn.pri:hover{background:var(--brand-d)}
+  .btn.pri:disabled{background:#bcb6f3;border-color:#bcb6f3;cursor:default}
+  .btn.soft{background:var(--brand-soft);border-color:var(--brand-soft);color:var(--brand-d)}
+  .btn.danger{color:var(--bad);border-color:#f0caca} .btn.danger:hover{background:var(--bad-soft)}
+  .btn.ghost{border-color:transparent;background:none;color:var(--brand)} .btn.ghost:hover{background:var(--brand-soft)}
+  .btn:disabled{opacity:.55;cursor:default}
+  .btn.sm{padding:5px 10px;font-size:12.5px}
+  .pill{display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;white-space:nowrap}
+  .p-ok{background:var(--good-soft);color:var(--good)} .p-warn{background:var(--warn-soft);color:var(--warn)} .p-bad{background:var(--bad-soft);color:var(--bad)}
+  .p-todo{background:var(--brand-soft);color:var(--brand-d)} .p-grey{background:#f0f0f4;color:#5e5e6a} .p-blue{background:var(--blue-soft);color:var(--blue)}
+  .field label{display:block;font-size:12px;font-weight:600;color:var(--muted);margin:0 0 5px}
+  .inp{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:9px;outline:none;background:#fff}
+  .inp:focus{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+  textarea.inp{resize:vertical;line-height:1.6}
+  .inp[readonly]{background:#f8f8fa;color:var(--ink2)}
+  .empty{padding:40px 20px;text-align:center;color:var(--muted)}
+  .empty b{display:block;color:var(--ink);font-size:15px;margin-bottom:4px}
+  .empty a{color:var(--brand)}
+  .err{color:var(--bad);font-size:13px} .err:empty{display:none}
+  .seg{display:inline-flex;background:#ececf2;border-radius:10px;padding:3px;gap:2px;flex-wrap:wrap}
+  .seg button{border:0;background:none;padding:6px 12px;border-radius:8px;font-size:13px;font-weight:600;color:var(--muted)}
+  .seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+  .seg button i{font-style:normal;color:var(--faint);margin-left:5px;font-weight:500}
+  .banner{display:flex;gap:10px;align-items:center;border-radius:12px;padding:11px 14px;font-size:13.5px;margin-bottom:16px}
+  .banner.info{background:var(--brand-soft);color:#3a3190} .banner.warn{background:var(--warn-soft);color:#6b4500}
+  .banner .btn{margin-left:auto}
+
+  /* ── home ────────────────────────────── */
+  .todo{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+  .todo .card{padding:16px;display:flex;flex-direction:column;gap:3px;cursor:pointer;transition:border-color .15s}
+  .todo .card:hover{border-color:var(--brand-line)}
+  .todo .num{font-size:30px;font-weight:700;line-height:1.1;color:var(--brand-d)}
+  .todo .card.zero .num{color:var(--faint)}
+  .todo .go{color:var(--brand);font-size:13px;font-weight:600;margin-top:6px}
+  .funnel{display:grid;grid-template-columns:repeat(6,1fr);padding:4px}
+  .fstep{padding:14px;position:relative}
+  .fstep+.fstep:before{content:"";position:absolute;left:0;top:22%;height:56%;width:1px;background:var(--line)}
+  .fstep b{display:block;font-size:24px;font-weight:700}
+  .fstep span{font-size:12.5px;color:var(--muted)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
+  .sect{padding:16px 18px}
+  .sect h3{font-size:14.5px;margin:0 0 8px}
+  .feed{list-style:none;margin:0;padding:0}
+  .feed li{display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--line2);font-size:13.5px;align-items:flex-start}
+  .feed li:first-child{border-top:0}
+  .feed .ico{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;flex:none;background:#f3f3f7;font-size:13px}
+  .feed .when{margin-left:auto;color:var(--faint);font-size:12px;white-space:nowrap;padding-left:8px}
+  .mtg{display:flex;gap:12px;align-items:center;padding:10px 0;border-top:1px solid var(--line2)}
+  .mtg:first-child{border-top:0}
+  .cal{width:46px;border-radius:9px;overflow:hidden;text-align:center;border:1px solid var(--line);flex:none;background:#fff}
+  .cal i{display:block;background:var(--brand);color:#fff;font-style:normal;font-size:10.5px;font-weight:700;padding:1px 0;text-transform:uppercase}
+  .cal b{display:block;font-size:17px;padding:2px 0}
+
+  /* ── leads ───────────────────────────── */
+  .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+  .search{position:relative;margin-left:auto}
+  .search input{padding-left:34px;width:250px}
+  .search svg{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--faint)}
+  .find{padding:16px;margin-bottom:16px}
+  .find textarea{height:96px;font:13.5px/1.6 ui-monospace,Menlo,monospace}
+  .find .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  .track{height:6px;background:#ececf2;border-radius:9px;overflow:hidden;margin-top:6px}
+  .track i{display:block;height:100%;width:0;background:var(--brand);transition:width .4s}
+  table.lt{width:100%;border-collapse:collapse}
+  .lt th{text-align:left;font-size:12px;font-weight:600;color:var(--muted);padding:11px 16px;border-bottom:1px solid var(--line);background:#fafafc}
+  .lt th:first-child{border-top-left-radius:var(--r)} .lt th:last-child{border-top-right-radius:var(--r)}
+  .lt td{padding:12px 16px;border-bottom:1px solid var(--line2);vertical-align:top}
+  .lt tr.lead{cursor:pointer} .lt tr.lead:hover td{background:#fafaff}
+  .lt tr.lead.open td{background:#fafaff;border-bottom-color:transparent}
+  .lt tr:last-child td{border-bottom:0}
+  .co{display:flex;gap:10px;align-items:center}
+  .av{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;font-weight:700;font-size:13px;flex:none}
+  .co b{display:block;line-height:1.3} .co span{color:var(--faint);font-size:12.5px}
+  .em code{font:600 13px ui-monospace,Menlo,monospace;word-break:break-all}
+  .em small{display:block;color:var(--muted);font-size:12px}
+  .copy{margin-left:4px;border:1px solid var(--line);background:#fff;border-radius:6px;font-size:11px;padding:0 7px;vertical-align:1px}
+  .why{color:var(--ink2);font-size:13.5px}
+  .lt .date{color:var(--faint);font-size:12.5px;white-space:nowrap}
+  .detail td{background:#fafaff;font-size:13px;color:var(--ink2);padding-top:0}
+  .detail ul{margin:6px 0 0;padding-left:18px} .detail li{margin-bottom:5px}
+  .detail a{color:var(--brand)}
+
+  /* ── two-pane (emails, conversations) ── */
+  .split{display:grid;grid-template-columns:320px 1fr;gap:16px;align-items:start}
+  .list{overflow:hidden}
+  .list .lh{padding:10px 12px;border-bottom:1px solid var(--line)}
+  .item{display:flex;gap:11px;padding:13px 14px;border-bottom:1px solid var(--line2);cursor:pointer;position:relative}
+  .item:last-child{border-bottom:0}
+  .item:hover{background:#fafaff}
+  .item.on{background:var(--brand-soft)}
+  .item.on:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--brand)}
+  .item .meta{min-width:0;flex:1}
+  .item b{display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item .sub{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .item .tags{display:flex;gap:6px;margin-top:5px;flex-wrap:wrap;align-items:center}
+  .item .when{font-size:11.5px;color:var(--faint);white-space:nowrap}
+  .pane{min-width:0}
+  .ph{padding:16px 20px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  .ph h2{font-size:18px;margin:0;line-height:1.25}
+  .ph .r{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .pb{padding:16px 20px}
+  .pf{padding:14px 20px;border-top:1px solid var(--line);display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#fcfcfe;border-radius:0 0 var(--r) var(--r)}
+  .pf .push{margin-left:auto}
+  .kv{display:grid;grid-template-columns:62px 1fr;gap:4px 10px;font-size:13.5px;background:#f8f8fb;border-radius:10px;padding:10px 12px;margin-bottom:14px}
+  .kv>span{color:var(--muted)}
+
+  /* score */
+  .score{display:inline-flex;align-items:baseline;gap:2px;font-weight:700;border-radius:8px;padding:1px 8px;font-size:13px}
+  .score small{font-weight:600;font-size:10.5px;opacity:.75}
+  .s-high{background:var(--good-soft);color:var(--good)} .s-mid{background:var(--warn-soft);color:var(--warn)} .s-low{background:var(--bad-soft);color:var(--bad)}
+  .scorecard{display:flex;gap:14px;align-items:center;background:#f8f8fb;border-radius:10px;padding:12px 14px;margin-top:14px}
+  .ring{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;flex:none}
+  .ring b{width:44px;height:44px;border-radius:50%;background:#f8f8fb;display:grid;place-items:center;font-size:15px}
+  .checks{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:1fr 1fr;gap:3px 16px;font-size:12.5px;flex:1}
+  .checks .ok{color:var(--good)} .checks .no{color:var(--bad)}
+  .how{font-size:12px;color:var(--muted);margin-top:10px}
+  .how b{color:var(--brand-d);font-weight:600}
+  .rejbox{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;padding:10px 12px;background:var(--bad-soft);border-radius:10px;font-size:13px}
+  .rejbox select{padding:6px 8px;border:1px solid #e3c4c4;border-radius:7px;background:#fff}
+  .stamp{font-weight:600;font-size:13.5px}
+  .stamp.ok{color:var(--good)} .stamp.bad{color:var(--bad)}
+  .saved{font-size:12px;color:var(--faint)}
+
+  /* conversation as a chat */
+  .nextbox{display:flex;gap:10px;align-items:flex-start;border-radius:10px;padding:11px 14px;font-size:13.5px;margin-bottom:14px}
+  .nextbox.you{background:var(--brand-soft);color:#3a3190} .nextbox.wait{background:#f3f3f7;color:var(--ink2)}
+  .nextbox.good{background:var(--good-soft);color:#165c39} .nextbox.warn{background:var(--warn-soft);color:#6b4500}
+  .meetcard{display:flex;gap:14px;align-items:center;border:1px solid #bfe5cf;background:var(--good-soft);border-radius:12px;padding:12px 14px;margin-bottom:14px}
+  .meetcard .cal{border-color:#bfe5cf}
+  .meetcard .cal i{background:var(--good)}
+  .meetcard a{color:var(--good);font-weight:600;font-size:13px}
+  .thread{display:flex;flex-direction:column;gap:8px;padding:4px 0}
+  .msg{max-width:78%;border-radius:14px;padding:10px 13px;font-size:13.5px;white-space:pre-wrap;line-height:1.5}
+  .msg .h{display:block;font-size:11.5px;font-weight:600;margin-bottom:3px;opacity:.8;white-space:normal}
+  .msg.them{background:#f0f0f5;align-self:flex-start;border-bottom-left-radius:4px}
+  .msg.us{background:var(--brand);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+  .msg.us.auto{background:#7064ea}
+  .sys{align-self:center;display:inline-flex;gap:6px;align-items:baseline;font-size:12px;color:var(--muted);background:#fafafc;border:1px solid var(--line2);border-radius:99px;padding:3px 12px;max-width:92%;text-align:center}
+  .sys.good{color:var(--good);background:var(--good-soft);border-color:#cdebdb}
+  .sys.bad{color:var(--bad);background:var(--bad-soft);border-color:#f3d3d3}
+  .sys small{color:var(--faint)}
+  .compose{border:1.5px solid var(--brand-line);border-radius:12px;padding:12px;background:#fcfbff;margin-bottom:6px}
+  .compose .top{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+  .compose .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+  details.sim{margin-top:18px;font-size:13px;border-top:1px solid var(--line2);padding-top:12px}
+  details.sim summary{cursor:pointer;color:var(--brand);font-weight:600}
+  details.sim textarea{margin-top:8px;min-height:64px}
+  .toggle{display:inline-flex;align-items:center;cursor:pointer}
+  .toggle input{appearance:none;-webkit-appearance:none;width:38px;height:22px;border-radius:99px;background:#d6d6de;position:relative;margin:0;cursor:pointer;transition:background .15s}
+  .toggle input:before{content:"";position:absolute;width:18px;height:18px;border-radius:50%;background:#fff;top:2px;left:2px;transition:left .15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+  .toggle input:checked{background:var(--brand)} .toggle input:checked:before{left:18px}
+
+  /* learning + settings */
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:8px}
+  .kpis .card{padding:14px 16px} .kpis b{display:block;font-size:22px} .kpis span{font-size:13px;color:var(--muted)}
+  table.dt{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
+  .dt th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:10px 14px;background:#fafafc;border-bottom:1px solid var(--line)}
+  .dt td{padding:10px 14px;border-bottom:1px solid var(--line2)}
+  .dt tr:last-child td{border-bottom:0}
+  .setrow{display:flex;gap:14px;align-items:center;padding:14px 18px;border-top:1px solid var(--line2)}
+  .setrow:first-child{border-top:0}
+  .setrow .ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:#f3f3f7;flex:none;font-size:17px}
+  .setrow .meta{flex:1;min-width:0} .setrow .meta b{display:block} .setrow .meta span{font-size:13px;color:var(--muted)}
+
+
+  /* ── home hero: hanging flip cards ── */
+  .hero{position:relative;padding:6px 0 10px;margin-bottom:8px}
+  .hero h1{font-size:34px;line-height:1.12;letter-spacing:-.02em;margin:0;font-weight:700}
+  .hero h1 span{display:block;color:#8f86f0;font-weight:600}
+  .hero .tag{position:absolute;right:0;top:8px;max-width:270px;text-align:right;font-size:12.5px;color:var(--muted)}
+  .rope{position:relative;margin-top:30px;padding-bottom:26px}
+  .rope svg.line{position:absolute;left:-2%;top:0;width:104%;height:80px;overflow:visible}
+  .hang{position:relative;display:grid;grid-template-columns:repeat(4,1fr);gap:22px;padding:0 10px;align-items:start}
+  .hc{position:relative;perspective:1200px;transform-origin:50% -40px;animation:swing 5.5s ease-in-out infinite}
+  .hc:nth-child(1){margin-top:34px;animation-delay:-1s}
+  .hc:nth-child(2){margin-top:58px;animation-delay:-3.2s}
+  .hc:nth-child(3){margin-top:58px;animation-delay:-2s}
+  .hc:nth-child(4){margin-top:34px;animation-delay:-4.4s}
+  .hc:hover{animation-play-state:paused}
+  @keyframes swing{0%,100%{transform:rotate(-.7deg)}50%{transform:rotate(.7deg)}}
+  .hc .str{position:absolute;left:50%;top:-40px;width:1.5px;height:40px;background:#c9c9d3;transform:translateX(-50%)}
+  .hc:nth-child(2) .str,.hc:nth-child(3) .str{top:-64px;height:64px}
+  .hc .clip{position:absolute;left:50%;top:-14px;transform:translateX(-50%);width:16px;height:26px;border-radius:5px;background:linear-gradient(#3a3a46,#17171f);z-index:3;box-shadow:0 2px 4px rgba(0,0,0,.25)}
+  .hc .clip:after{content:"";position:absolute;left:5px;top:5px;width:6px;height:6px;border-radius:50%;background:#55556a}
+  .flip{position:relative;display:grid;min-height:340px;transform-style:preserve-3d;transition:transform .7s cubic-bezier(.2,.75,.25,1);cursor:pointer}
+  .hc:hover .flip,.hc.flipped .flip{transform:rotateY(180deg)}
+  .face{position:relative;grid-area:1/1;backface-visibility:hidden;-webkit-backface-visibility:hidden;border-radius:16px;background:#fff;border:1px solid var(--line);
+        box-shadow:0 10px 30px rgba(30,30,60,.10),0 2px 6px rgba(30,30,60,.06);padding:12px;display:flex;flex-direction:column;overflow:hidden}
+  .face.back{transform:rotateY(180deg);padding:20px 18px;background:linear-gradient(160deg,#fff 0%,#f6f4ff 100%)}
+  .face .step{font-size:9.5px;font-weight:700;letter-spacing:.12em;color:var(--faint);text-transform:uppercase;display:flex;justify-content:space-between;padding:2px 2px 8px}
+  .art{flex:1;min-height:190px;border-radius:11px;position:relative;overflow:hidden;display:grid;place-items:center}
+  .art .big{width:74px;height:74px;border-radius:22px;background:rgba(255,255,255,.88);display:grid;place-items:center;box-shadow:0 8px 20px rgba(0,0,0,.10);position:relative;z-index:2}
+  .art i{position:absolute;border-radius:50%;opacity:.55}
+  .art i:nth-child(1){width:120px;height:120px;left:-30px;top:-30px;background:rgba(255,255,255,.35)}
+  .art i:nth-child(2){width:70px;height:70px;right:-14px;bottom:18px;background:rgba(255,255,255,.3)}
+  .art i:nth-child(3){width:26px;height:26px;right:26px;top:22px;background:rgba(255,255,255,.55)}
+  .a1{background:linear-gradient(150deg,#c7c1ff,#8f84f3)} .a2{background:linear-gradient(150deg,#ffe0b3,#f6ae55)}
+  .a3{background:linear-gradient(150deg,#bfe9d3,#5fc296)} .a4{background:linear-gradient(150deg,#ffd0dd,#ee8aa8)}
+  .face .info{padding:12px 4px 2px;display:flex;align-items:flex-end;gap:10px}
+  .face .info>div:first-child{min-width:0}
+  .face .info b{display:block;font-size:16px;line-height:1.2;white-space:nowrap}
+  .face .info span{font-size:12px;color:var(--muted);white-space:nowrap}
+  .face .info .n{margin-left:auto;text-align:right}
+  .face .info .n b{font-size:24px;color:var(--brand-d)}
+  .face .knob{position:absolute;right:14px;bottom:14px;width:7px;height:7px;border-radius:50%;background:#1c1c24;display:none}
+  .back h3{margin:0 0 8px;font-size:18px}
+  .back p{margin:0;color:var(--ink2);font-size:13px;line-height:1.55}
+  .back ul{margin:10px 0 14px;padding:0;list-style:none;font-size:12.5px;color:var(--ink2)}
+  .back li{padding:3px 0 3px 20px;position:relative;line-height:1.4}
+  .back li:before{content:"✓";position:absolute;left:2px;color:var(--good);font-weight:700}
+  .back .btn{margin-top:auto;align-self:flex-start;max-width:100%;white-space:normal;text-align:left}
+  .hint{text-align:center;color:var(--faint);font-size:12px;margin:0 0 22px}
+  .todo.strip{grid-template-columns:repeat(3,1fr)}
+  .todo.strip .card{flex-direction:row;align-items:center;gap:12px;padding:12px 16px}
+  .todo.strip .num{font-size:22px;min-width:28px}
+  .todo.strip .card .small{display:none}
+  .todo.strip .go{margin:0 0 0 auto}
+  .sechead{font-size:14.5px;margin:4px 0 10px;font-weight:700}
+  @media (max-width:1100px){ .hero .tag{display:none} }
+  @media (max-width:1240px){
+    .rope svg.line{display:none}
+    .hang{grid-template-columns:repeat(2,minmax(0,330px));justify-content:center;gap:50px 24px;padding:24px 0 0}
+    .hc,.hc:nth-child(n){margin-top:0}
+    .hc .str,.hc:nth-child(n) .str{top:-30px;height:30px}
+  }
+  @media (max-width:980px){ .todo.strip{grid-template-columns:1fr} }
+  @media (max-width:820px){ .back ul{display:none} .back p{font-size:12.5px} .back h3{font-size:16px} .face.back{padding:16px 14px} .hint{margin-top:14px} .hero h1{font-size:26px} .flip{min-height:300px} .art{min-height:150px} .hang{gap:40px 12px;grid-template-columns:repeat(2,minmax(0,1fr))} .art .big{width:58px;height:58px;border-radius:17px} .face .info b{font-size:14.5px} }
+  @media (max-width:420px){ .hang{grid-template-columns:1fr} }
+  @media (prefers-reduced-motion:reduce){ .hc{animation:none} .flip{transition:none} }
+
+  .toast{position:fixed;right:22px;bottom:22px;z-index:50;background:#1d1b2e;color:#fff;padding:12px 16px;border-radius:12px;font-size:13.5px;box-shadow:0 8px 24px rgba(0,0,0,.18);opacity:0;transform:translateY(10px);transition:.25s;pointer-events:none}
+  .toast.show{opacity:1;transform:none}
+  .live{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--good);margin-right:6px;vertical-align:1px;animation:livepulse 2s infinite}
+  @keyframes livepulse{50%{opacity:.35}}
+  .ph .r{display:flex;align-items:center;gap:8px}
+  .delconv{color:var(--muted);gap:5px;display:inline-flex;align-items:center}
+  .delconv:hover{color:#c4332f;background:#fdeeee}
+  /* simpler lower home */
+  .linkbtn{background:none;border:0;color:var(--brand);font:inherit;font-size:13px;font-weight:600;cursor:pointer;padding:0;margin-left:auto}
+  .sechead{display:flex;align-items:center}
+  .flow{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:22px}
+  .flow .st{display:flex;align-items:baseline;gap:6px;background:#fff;border:1px solid var(--line);border-radius:999px;padding:7px 14px;font-size:13px;color:var(--muted)}
+  .flow .st b{font-size:15px;color:var(--ink)}
+  .flow .st.win{border-color:#bfe5cf;background:#f1fbf5} .flow .st.win b{color:var(--good)}
+  .flow .ar{color:var(--faint);font-size:13px}
+  .grid2{align-items:start;margin-top:0}
+  .feed li{align-items:center;padding:10px 0}
+  .feed .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--faint)}
+  .feed .dot.in{background:#3b82f6} .feed .dot.out{background:var(--brand)} .feed .dot.book{background:var(--good)} .feed .dot.err{background:#e5484d}
+  #feed{padding:4px 18px}
+  .feed .tx{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .feed .tx b{font-weight:600}
+  /* hide / show the left menu */
+  .brand{position:relative}
+  .brand{gap:9px;padding-right:0} .brand b{white-space:nowrap;font-size:14.5px}
+  .navclose{margin-left:auto;width:28px!important;background:none;border:0;color:var(--muted);cursor:pointer;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:none}
+  .navclose:hover,.navopen:hover{background:#ececf3;color:var(--ink)}
+  .navopen{display:none;position:fixed;top:14px;left:14px;z-index:20;background:#fff;border:1px solid var(--line);color:var(--muted);cursor:pointer;width:36px;height:36px;border-radius:10px;place-items:center;box-shadow:0 2px 8px rgba(20,20,40,.08)}
+  .app.navhidden{grid-template-columns:1fr}
+  .app.navhidden .side{display:none}
+  .app.navhidden .navopen{display:grid}
+  .app.navhidden .main{padding-left:68px}
+  /* Home: every row shares one 6-column grid, so all edges line up */
+  .todo.strip{gap:12px;margin-bottom:22px}
+  .flow{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}
+  .flow .st{position:relative;justify-content:center;white-space:nowrap;padding:9px 8px;border-radius:12px}
+  .flow .st+.st:before{content:"›";position:absolute;left:-13px;width:12px;text-align:center;color:var(--faint);font-size:15px;line-height:1;top:50%;transform:translateY(-55%)}
+  .homerow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .homerow>div{display:flex;flex-direction:column;min-width:0}
+  .homerow>div:last-child{grid-column:span 2}
+  .homerow .sechead{min-height:22px}
+  .homerow .card{flex:1;margin:0}
+  #meetings{padding:4px 16px}
+  #feed{padding:4px 16px}
+  #meetings .mtg{padding:12px 0}
+  .hang{padding:0}
+  .hc:nth-child(n){animation-delay:0s}   /* sway together, so the gaps stay equal */
+  @media (min-width:1241px){
+    .hc:nth-child(n){margin-top:58px}
+    .hc:nth-child(1) .str,.hc:nth-child(4) .str{top:-38px;height:38px}
+    .hc:nth-child(2) .str,.hc:nth-child(3) .str{top:-24px;height:24px}
+  }
+  @media (max-width:980px){
+    .flow{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .flow .st:nth-child(4):before{display:none}
+    .homerow{grid-template-columns:minmax(0,1fr);gap:20px}
+    .homerow>div:last-child{grid-column:auto}
+  }
+  /* Leads: fixed columns, grouped by status, one height per row */
+  .lt{--cols:minmax(0,1.28fr) 118px minmax(0,1fr) minmax(0,1.5fr) minmax(0,1.42fr) 50px 16px}
+  table.lt,.lt thead,.lt tbody{display:block}
+  .lt tr{display:grid;grid-template-columns:var(--cols);column-gap:14px;align-items:center;padding:0 16px;border-bottom:1px solid var(--line2)}
+  .lt tr[hidden]{display:none}
+  .lt thead tr{background:#fafafc;border-bottom-color:var(--line);border-radius:var(--r) var(--r) 0 0}
+  .lt th,.lt td,.lt tr.lead.open td{padding:0;border:0;background:none;min-width:0}
+  .lt th{padding:11px 0;background:none}
+  .lt tr.lead{min-height:64px} .lt tr.lead:hover,.lt tr.lead.open{background:#fafaff} .lt tr.lead:hover td{background:none}
+  .lt tr.lead.open{border-bottom-color:transparent}
+  .lt tbody tr:last-child{border-bottom:0}
+  .lt tr>td[colspan]{grid-column:1/-1}
+  .lt tr.grp{padding:9px 16px;background:#f6f6fa;border-bottom-color:var(--line)}
+  .grp td>div{display:flex;align-items:center;gap:8px;font-size:12.5px}
+  .grp b{font-weight:700} .grp .n{color:var(--muted);font-weight:600} .grp .d{color:var(--muted)}
+  .grp .sq{width:8px;height:8px;border-radius:3px;background:#b9b9c6} .grp.fit .sq{background:var(--good)} .grp.flag .sq{background:#e0a030}
+  .lt .co>div:last-child{min-width:0}
+  .lt .one,.lt .co b,.lt .co span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .lt .two{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35;font-size:12.5px}
+  .lt .who b{font-weight:600;font-size:13.5px} .lt .who small{color:var(--muted);font-size:12.5px}
+  .lt .em .ln{display:flex;align-items:center;gap:6px;min-width:0} .lt .em code{font-size:12.5px;word-break:normal;min-width:0} .lt .copy{margin:0;flex:none}
+  .lt .chev{color:var(--faint);display:grid;place-items:center;transition:transform .15s} .lt tr.open .chev{transform:rotate(90deg)}
+  .lt tr.detail{padding:0 16px 16px} .lt tr.detail:hover{background:none} .lt tr.detail{background:#fafaff}
+  .detail .box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:4px 16px}
+  .detail .f{display:grid;grid-template-columns:130px minmax(0,1fr);gap:12px;padding:9px 0;border-top:1px solid var(--line2);overflow-wrap:anywhere}
+  .detail .f:first-child{border-top:0} .detail .f>span:first-child{color:var(--muted);font-weight:600}
+  .detail .f ul{margin:0}
+  .toolbar .search input,.toolbar #csv{height:38px}
+  @media (max-width:1240px){ .lt{--cols:minmax(0,1.1fr) 124px minmax(0,1fr) minmax(0,1.4fr) 18px} .lt .hide-m{display:none} }
+  @media (max-width:820px){ .lt{--cols:minmax(0,1fr) auto 18px} .lt .hide-s{display:none} .lt tr{column-gap:10px;padding:0 12px} .lt tr.grp{padding:9px 12px} .grp .d{display:none} .detail .f{grid-template-columns:1fr;gap:3px} }
+  /* ── small screens ───────────────────── */
+  @media (max-width:980px){
+    .split{grid-template-columns:1fr}
+    .funnel{grid-template-columns:repeat(3,1fr)}
+    .fstep:nth-child(4):before{display:none}
+    .grid2{grid-template-columns:1fr}
+  }
+  @media (max-width:820px){
+    .app{grid-template-columns:1fr}
+    .side{position:sticky;top:0;z-index:10;height:auto;flex-direction:row;align-items:center;overflow-x:auto;padding:8px 10px;border-right:0;border-bottom:1px solid var(--line);gap:2px}
+    .brand{padding:0 6px 0 2px} .brand>div:nth-child(2){display:none} .navclose,.navopen{display:none!important} .app.navhidden .side{display:flex} .app.navhidden .main{padding-left:revert-layer}
+    .nav{width:auto;padding:7px 10px;white-space:nowrap;gap:6px}
+    .nav svg{display:none}
+    .navsep,.sysbox{display:none}
+    .view{padding:20px 16px 60px}
+    .search{margin-left:0;width:100%} .search input{width:100%}
+    .kpis{grid-template-columns:1fr}
+    .checks{grid-template-columns:1fr}
+    .lt .hide-s{display:none}
+    .msg{max-width:92%}
+    .vhead .act{margin-left:0}
+    .todo{gap:8px;grid-template-columns:1fr}
+    .todo .card{flex-direction:row;align-items:center;gap:12px;padding:12px 14px}
+    .todo .num{font-size:22px;min-width:28px}
+    .todo .card .small{display:none}
+    .todo .go{margin:0 0 0 auto}
+    .fstep{padding:10px}
+    .fstep b{font-size:20px}
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><div class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7z"/><path d="M9 12l2 2 4-4"/></svg></div>
+      <div><b>Sprinto Assistant</b><span>Outreach agent</span></div>
+      <button class="navclose" id="navClose" title="Hide menu" aria-label="Hide menu"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 10l-2 2 2 2"/></svg></button></div>
+    <button class="nav" data-v="home"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/></svg>Home</button>
+    <button class="nav" data-v="leads"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 7h6M9 11h6M9 15h3"/></svg>Leads</button>
+    <button class="nav" data-v="emails"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg>Emails<span class="cnt" id="cEmails"></span></button>
+    <button class="nav" data-v="convs"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 01-11.6 7.1L4 20l1-4.6A8 8 0 1121 12z"/></svg>Conversations<span class="cnt" id="cConvs"></span></button>
+    <button class="nav" data-v="learn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V9M10 19V5M16 19v-7M22 19H2"/></svg>Learning</button>
+    <div class="navsep"></div>
+    <button class="nav" data-v="settings"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Settings</button>
+    <div class="sysbox" id="sysbox" title="Open settings"></div>
+  </aside>
+  <button class="navopen" id="navOpen" title="Show menu" aria-label="Show menu"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M13 10l2 2-2 2"/></svg></button>
+
+  <main class="main">
+    <!-- HOME -->
+    <section class="view" data-view="home">
+<div class="hero"><h1 id="hello">Welcome back</h1><h1><span>Meet the agent behind your outreach.</span></h1>
+        <div class="tag">Four steps, one agent: find the right companies, write the first email, handle replies and book the call, and learn from every edit.</div></div>
+      <div class="rope">
+        <svg class="line" viewBox="0 0 1000 80" preserveAspectRatio="none"><path d="M0 6 Q500 70 1000 6" fill="none" stroke="#c9c9d3" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>
+        <div class="hang">
+          <div class="hc" tabindex="0"><span class="str"></span><span class="clip"></span>
+            <div class="flip">
+              <div class="face front"><div class="step"><span>01 · Find</span><span>●</span></div>
+                <div class="art a1"><i></i><i></i><i></i><div class="big" style="color:#5b4fe0"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/><path d="M8.5 11l1.8 1.8 3.4-3.6"/></svg></div></div>
+                <div class="info"><div><b>Find Leads</b><span id="hL2"></span></div><div class="n"><b id="hL">0</b><span>checked</span></div></div></div>
+              <div class="face back"><div class="step" style="padding:0 0 10px"><span>01 · Find</span></div>
+                <h3>Find Leads</h3><p>Reads company websites and funding news, checks if each one fits Sprinto, and finds the right person to email.</p><ul><li>Series A–C SaaS needing SOC 2 / ISO</li><li>Proof from their own pages</li><li>Contact + email found</li></ul>
+                <button class="btn pri" data-go="leads">Open Leads →</button></div>
+            </div></div>
+          <div class="hc" tabindex="0"><span class="str"></span><span class="clip"></span>
+            <div class="flip">
+              <div class="face front"><div class="step"><span>02 · Write</span><span>●</span></div>
+                <div class="art a2"><i></i><i></i><i></i><div class="big" style="color:#b86a00"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></svg></div></div>
+                <div class="info"><div><b>Write Emails</b><span id="hE2"></span></div><div class="n"><b id="hE">0</b><span>to review</span></div></div></div>
+              <div class="face back"><div class="step" style="padding:0 0 10px"><span>02 · Write</span></div>
+                <h3>Write Emails</h3><p>The AI writes a short, plain first email for every good fit. You approve, edit or reject it.</p><ul><li>Email score out of 100</li><li>Redraft from your edits</li><li>Trial send to your inbox only</li></ul>
+                <button class="btn pri" data-go="emails">Review emails →</button></div>
+            </div></div>
+          <div class="hc" tabindex="0"><span class="str"></span><span class="clip"></span>
+            <div class="flip">
+              <div class="face front"><div class="step"><span>03 · Reply & book</span><span>●</span></div>
+                <div class="art a3"><i></i><i></i><i></i><div class="big" style="color:#16794a"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M9 15l2 2 4-4"/></svg></div></div>
+                <div class="info"><div><b>Reply & Book</b><span id="hM2"></span></div><div class="n"><b id="hM">0</b><span>booked</span></div></div></div>
+              <div class="face back"><div class="step" style="padding:0 0 10px"><span>03 · Reply & book</span></div>
+                <h3>Reply & Book</h3><p>Reads replies in Gmail, checks your calendar, answers by itself and books the call.</p><ul><li>Weekdays 10–6 IST, never back to back</li><li>Google Meet invite sent</li><li>Zoho CRM updated</li></ul>
+                <button class="btn pri" data-go="convs">Open Conversations →</button></div>
+            </div></div>
+          <div class="hc" tabindex="0"><span class="str"></span><span class="clip"></span>
+            <div class="flip">
+              <div class="face front"><div class="step"><span>04 · Learn</span><span>●</span></div>
+                <div class="art a4"><i></i><i></i><i></i><div class="big" style="color:#c2466e"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 00-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0012 3z"/></svg></div></div>
+                <div class="info"><div><b>Learn</b><span id="hF2"></span></div><div class="n"><b id="hF">0</b><span>decisions</span></div></div></div>
+              <div class="face back"><div class="step" style="padding:0 0 10px"><span>04 · Learn</span></div>
+                <h3>Learn from You</h3><p>Every send, edit and reject is saved, so new drafts write more like you each week.</p><ul><li>Disagreement score per role</li><li>Flags when the AI drifts</li><li>Uses your 3 closest examples</li></ul>
+                <button class="btn pri" data-go="learn">See learning →</button></div>
+            </div></div>
+        </div>
+      </div>
+      <div class="hint">Hover a card to flip it · click to open</div>
+      <div id="homeAlerts"></div>
+      <div class="sechead">Needs you today</div>
+      <div class="todo strip" id="todo"></div>
+      <div class="sechead">Progress</div>
+      <div class="flow" id="funnel"></div>
+      <div class="homerow">
+        <div><div class="sechead">Next meeting</div><div class="card sect" id="meetings"></div></div>
+        <div><div class="sechead">Recent activity <button class="linkbtn" data-go="convs">See all →</button></div><ul class="card sect feed" id="feed"></ul></div>
+      </div>
+    </section>
+
+    <!-- LEADS -->
+    <section class="view" data-view="leads" hidden>
+      <div class="vhead"><div><h1>Leads</h1><p>Every company checked, whether it fits Sprinto, and who to email. Best fits come first. Click a row to see the proof.</p></div>
+        <div class="act"><button class="btn pri" id="open"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Find new leads</button></div></div>
+      <div class="card find" id="find" hidden>
+        <div class="field"><label>Company websites, one per line</label><textarea class="inp" id="sites" placeholder="posthog.com&#10;tailscale.com"></textarea></div>
+        <div class="row">
+          <button class="btn pri" id="run">Check these websites</button>
+          <button class="btn ghost" id="news">or use this week's funding news</button>
+          <button class="btn ghost" id="close" style="margin-left:auto;color:var(--muted)">Close</button>
+        </div>
+        <div class="err" id="err"></div>
+        <div id="progress" hidden style="margin-top:12px"><div class="small muted" id="ptext">Starting…</div><div class="track"><i id="pbar"></i></div></div>
+      </div>
+      <div class="toolbar">
+        <div class="seg" id="lfilter">
+          <button data-f="all">All<i id="kAll">0</i></button>
+          <button data-f="fit">Good fit<i id="kFit">0</i></button>
+          <button data-f="email">Email found<i id="kMail">0</i></button>
+          <button data-f="flag">Check yourself<i id="kFlag">0</i></button>
+        </div>
+        <div class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input class="inp" id="q" placeholder="Search company or email"></div>
+        <button class="btn" id="csv"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>CSV</button>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <table class="lt"><thead><tr><th>Company</th><th>Status</th><th class="hide-s">Contact</th><th class="hide-s">Email</th><th class="hide-m">Why</th><th class="hide-m">Checked</th><th></th></tr></thead>
+          <tbody id="rows"></tbody></table>
+      </div>
+    </section>
+
+    <!-- EMAILS -->
+    <section class="view" data-view="emails" hidden>
+      <div class="vhead"><div><h1>Emails</h1><p>One first email per good-fit company. Read it, edit if you like, then <b>Approve</b> or <b>Reject</b>. Every choice teaches the AI.</p></div></div>
+      <div id="emailBanners"></div>
+      <div class="split">
+        <div class="card list">
+          <div class="lh"><div class="seg" id="efilter"><button data-f="todo">To review<i id="nTodo">0</i></button><button data-f="done">Done<i id="nDone">0</i></button><button data-f="all">All<i id="nAll">0</i></button></div></div>
+          <div id="elist"></div>
+        </div>
+        <div class="card pane" id="drafts"></div>
+      </div>
+    </section>
+
+    <!-- CONVERSATIONS -->
+    <section class="view" data-view="convs" hidden>
+      <div class="vhead"><div><h1>Conversations</h1><p>The agent reads replies in Gmail, checks your Google Calendar, answers, and books the call when the customer picks a time. Zoho CRM is updated at every step.</p></div>
+        <div class="act" id="convAct"></div></div>
+      <div id="convBanners"></div>
+      <div class="split">
+        <div class="card list"><div id="clist"></div></div>
+        <div class="card pane" id="convs"></div>
+      </div>
+    </section>
+
+    <!-- LEARNING -->
+    <section class="view" data-view="learn" hidden>
+      <div class="vhead"><div><h1>How the AI learns from you</h1><p id="learnSub">Every Send, edit and Reject is saved. New drafts start from your past edits on similar leads.</p></div></div>
+      <div class="kpis">
+        <div class="card"><b style="color:var(--good)">0</b><span>You sent it without changes</span></div>
+        <div class="card"><b style="color:var(--warn)">% changed</b><span>You edited it: how much of the text you changed</span></div>
+        <div class="card"><b style="color:var(--bad)">100</b><span>You rejected it</span></div>
+      </div>
+      <h3 style="font-size:15px;margin:22px 0 8px">Score per week and contact role <span class="muted small">· lower means the AI writes more like you</span></h3>
+      <div class="card" style="overflow-x:auto" id="learnWeeks"></div>
+      <h3 style="font-size:15px;margin:22px 0 8px">Your latest decisions</h3>
+      <div class="card" style="overflow-x:auto" id="learnRecent"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" data-view="settings" hidden>
+      <div class="vhead"><div><h1>Settings</h1><p>Your name, connected services and how replies are sent.</p></div></div>
+      <div class="card" style="padding:16px 18px;margin-bottom:16px">
+        <div class="field"><label>Your name (signs every email and reply)</label><input class="inp" id="myname" placeholder="e.g. Priya Shah" style="max-width:320px"></div>
+      </div>
+      <div class="card" id="conn"></div>
+    </section>
+  </main>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmtTime = t => t ? new Date(t).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "";
+function ago(t) {
+  if (!t) return "";
+  const m = Math.round((Date.now() - new Date(t)) / 60000);
+  if (m < 1) return "just now"; if (m < 60) return m + " min ago";
+  const h = Math.round(m / 60); if (h < 24) return h + " h ago";
+  return new Date(t).toLocaleDateString([], {day: "numeric", month: "short"});
+}
+const AVC = [["#efedfe", "#4337c4"], ["#e6f6ee", "#16794a"], ["#fff4df", "#9a5b00"], ["#e6f0fb", "#1c5d99"], ["#fdeeee", "#c93333"]];
+function avatar(name) {
+  const n = String(name || "?"), k = [...n].reduce((a, c) => a + c.charCodeAt(0), 0) % AVC.length;
+  return `<div class="av" style="background:${AVC[k][0]};color:${AVC[k][1]}">${esc((n.trim()[0] || "?").toUpperCase())}</div>`;
+}
+
+/* ── navigation ───────────────────────────────────────── */
+function showView(v) {
+  if (!document.querySelector(`.view[data-view="${v}"]`)) v = "home";
+  document.querySelectorAll(".nav").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  document.querySelectorAll(".view").forEach(s => s.hidden = s.dataset.view !== v);
+  localStorage.setItem("view", v);
+  window.scrollTo(0, 0);
+}
+document.querySelectorAll(".nav").forEach(b => b.onclick = () => showView(b.dataset.v));
+$("sysbox").onclick = () => showView("settings");
+document.addEventListener("click", e => { const g = e.target.closest("[data-go]"); if (g) { e.preventDefault(); showView(g.dataset.go); } });
+
+/* ── LEADS ────────────────────────────────────────────── */
+const PLAIN = {
+  b2b_software: "sells software to businesses",
+  compliance_gap: "is working towards SOC 2 / ISO 27001",
+  compliance_mentioned: "talks about SOC 2, ISO or GDPR",
+  trust_page: "has a security page",
+  enterprise_motion: "sells to large companies",
+  security_hiring: "is hiring for security",
+  enterprise_sales_hiring: "is hiring enterprise sales",
+};
+const LABEL = {fit: "Good fit", flag: "Check yourself", drop: "Not a fit"};
+const LCLS = {fit: "p-ok", flag: "p-warn", drop: "p-grey"};
+let leads = [], filter = "all", timer = null;
+const openLead = new Set();
+
+function why(l) {
+  if (l.status === "fit") {
+    const p = l.evidence.filter(e => !e.bad && PLAIN[e.key]).map(e => PLAIN[e.key]);
+    return p.length ? "It " + p.slice(0, 3).join(", ") + "." : "";
+  }
+  if (l.status === "drop") {
+    const bad = l.evidence.find(e => e.bad);
+    const BAD = {too_large: "Too big: a public or late-stage company.", consumer_only: "Sells to consumers, not businesses.",
+                 not_software: "Not a software company.", compliance_vendor: "Sells compliance software itself (a competitor)."};
+    if (bad) return BAD[bad.key] || bad.key.replace(/_/g, " ");
+    return /funding stage/.test(l.reason || "") ? "Wrong funding stage (not Series A–C)." : (l.reason || "").replace(/^Not a fit:\s*/, "");
+  }
+  return l.pages.length <= 1 ? "Its website shows too little text to judge." : "Not enough proof on the website.";
+}
+function trust(l) {
+  if (l.contact_source !== "hunter.io") return "";
+  if (l.verification === "valid") return `<small style="color:var(--good)">✓ Confirmed email</small>`;
+  return `<small style="color:var(--warn)">${esc(l.confidence)}% sure, not confirmed</small>`;
+}
+function visible() {
+  const q = $("q").value.trim().toLowerCase();
+  return leads.filter(l =>
+    (filter === "all" || (filter === "email" ? !!l.email : l.status === filter)) &&
+    (!q || [l.name, l.domain, l.email].join(" ").toLowerCase().includes(q)));
+}
+function render() {
+  $("kAll").textContent = leads.length;
+  $("kFit").textContent = leads.filter(l => l.status === "fit").length;
+  $("kMail").textContent = leads.filter(l => l.email).length;
+  $("kFlag").textContent = leads.filter(l => l.status === "flag").length;
+  document.querySelectorAll("#lfilter button").forEach(t => t.classList.toggle("on", t.dataset.f === filter));
+  renderHome();
+  const list = visible();
+  if (!leads.length) { $("rows").innerHTML = `<tr><td colspan="7"><div class="empty"><b>No companies yet</b>Click <b>Find new leads</b> to start.</div></td></tr>`; return; }
+  if (!list.length) { $("rows").innerHTML = `<tr><td colspan="7"><div class="empty">Nothing matches.</div></td></tr>`; return; }
+  const row = l => {
+    const src = l.contact_source === "website" ? "Found on their website" : "Via Hunter.io";
+    const none = `<span class="faint">${l.status === "fit" ? "Not found yet" : "—"}</span>`;
+    const who = !l.email ? none : l.contact_name
+      ? `<div class="who" title="${esc(l.contact_name)}, ${esc(l.contact_title)}"><b class="one">${esc(l.contact_name)}</b><small class="one">${esc(l.contact_title)}</small></div>`
+      : `<div class="who"><b class="one">Shared inbox</b><small class="one">${src}</small></div>`;
+    const mail = l.email
+      ? `<div class="em"><div class="ln"><code class="one" title="${esc(l.email)}">${esc(l.email)}</code><button class="copy" data-e="${esc(l.email)}">Copy</button></div>${trust(l)}</div>` : none;
+    const proof = l.evidence.length
+      ? "<ul>" + l.evidence.map(e => `<li>${esc(PLAIN[e.key] ? "It " + PLAIN[e.key] : e.key.replace(/_/g, " "))}: “${esc((e.quote || "").slice(0, 160))}” ${e.url ? `<a href="${esc(e.url)}" target="_blank">page ↗</a>` : ""}</li>`).join("") + "</ul>"
+      : "No proof found on the pages it read.";
+    const more = l.other_emails.filter(x => x !== l.email);
+    const open = openLead.has(l.domain);
+    const f = (k, v) => `<div class="f"><span>${k}</span><div>${v}</div></div>`;
+    const day = new Date(l.checked + "T00:00");
+    return `<tr class="lead ${open ? "open" : ""}" data-k="${esc(l.domain)}">
+        <td><div class="co">${avatar(l.name)}<div><b title="${esc(l.name)}">${esc(l.name)}</b><span>${esc(l.domain)}</span></div></div></td>
+        <td><span class="pill ${LCLS[l.status] || "p-grey"}">${LABEL[l.status] || esc(l.status)}</span></td>
+        <td class="hide-s">${who}</td>
+        <td class="hide-s">${mail}</td>
+        <td class="why hide-m"><span class="two" title="${esc(why(l))}">${esc(why(l))}</span></td>
+        <td class="date hide-m" title="${esc(l.checked)}">${isNaN(day) ? esc(l.checked) : day.toLocaleDateString("en-GB", {day: "numeric", month: "short"})}</td>
+        <td><span class="chev"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></span></td></tr>
+      <tr class="detail" ${open ? "" : "hidden"}><td colspan="7"><div class="box">
+        ${f("Why", esc(why(l)))}
+        ${l.email ? f("Who to email", `${l.contact_name ? `${esc(l.contact_name)}, ${esc(l.contact_title)}` : src} · ${esc(l.email)}`) : ""}
+        ${f("Proof", proof)}
+        ${f("Pages read", l.pages.map(esc).join(" → ") || "none")}
+        ${more.length ? f("Other emails", more.map(esc).join(", ")) : ""}
+        ${l.headline ? f("Found in", `<a href="${esc(l.source_url)}" target="_blank">${esc(l.headline)}</a>`) : ""}
+        ${f("Checked", esc(l.checked))}
+      </div></td></tr>`;
+  };
+  const GROUPS = [["fit", "Good fits", "Worth emailing"], ["flag", "Check yourself", "The tool wasn't sure, so have a quick look"], ["drop", "Not a fit", "No action needed"]];
+  $("rows").innerHTML = GROUPS.map(([k, title, note]) => {
+    const g = list.filter(l => (LABEL[l.status] ? l.status : "drop") === k);
+    return g.length ? `<tr class="grp ${k}"><td colspan="7"><div><span class="sq"></span><b>${title}</b><span class="n">${g.length}</span><span class="d">· ${note}</span></div></td></tr>` + g.map(row).join("") : "";
+  }).join("");
+}
+$("rows").onclick = e => {
+  if (e.target.classList.contains("copy")) { navigator.clipboard.writeText(e.target.dataset.e); e.target.textContent = "Copied"; return; }
+  const tr = e.target.closest("tr.lead");
+  if (tr && !e.target.closest("a")) {
+    const k = tr.dataset.k, d = tr.nextElementSibling;
+    d.hidden = !d.hidden; tr.classList.toggle("open", !d.hidden);
+    d.hidden ? openLead.delete(k) : openLead.add(k);
+  }
+};
+document.querySelectorAll("#lfilter button").forEach(t => t.onclick = () => { filter = t.dataset.f; render(); });
+$("q").oninput = render;
+$("csv").onclick = () => {
+  const cols = ["Company", "Website", "Status", "Email", "Contact", "Why", "Checked"];
+  const q = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [cols.join(",")].concat(visible().map(l =>
+    [l.name, l.domain, LABEL[l.status], l.email, l.contact_name || "", why(l), l.checked].map(q).join(",")));
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([lines.join("\n")], {type: "text/csv"}));
+  a.download = "leads.csv"; a.click();
+};
+async function loadLeads() { leads = (await (await fetch("/api/leads")).json()).leads; render(); }
+
+$("open").onclick = () => { $("find").hidden = false; $("sites").focus(); };
+$("close").onclick = () => { $("find").hidden = true; };
+async function start(news) {
+  $("err").textContent = "";
+  const r = await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({sites: $("sites").value.split("\n"), news, limit: 10, ai: true})});
+  if (!r.ok) { $("err").textContent = (await r.json()).error; return; }
+  $("run").disabled = $("news").disabled = $("open").disabled = true;
+  $("progress").hidden = false;
+  timer = setInterval(poll, 800); poll();
+}
+$("run").onclick = () => start(false);
+$("news").onclick = () => start(true);
+let lastCount = 0;
+async function poll() {
+  const s = await (await fetch("/api/state")).json();
+  const done = s.results.length, total = s.total || 0;
+  if (done !== lastCount) { lastCount = done; loadLeads(); }
+  if (s.running) {
+    $("ptext").textContent = s.current ? `Checking ${s.current} (${done + 1} of ${total})`
+      : s.stage === "sources" ? "Reading this week's funding news…" : "Starting…";
+    $("pbar").style.width = total ? (done / total * 100) + "%" : "5%";
+  } else {
+    clearInterval(timer); timer = null; lastCount = 0;
+    $("progress").hidden = true;
+    $("run").disabled = $("news").disabled = $("open").disabled = false;
+    if (done) { $("find").hidden = true; $("sites").value = ""; }
+    loadDrafts(); loadLeads();
+  }
+}
+
+/* ── EMAILS ───────────────────────────────────────────── */
+let drafts = [], trial = {ready: false, missing: []}, selD = null, efilter = "todo", efilterSet = false;
+const saveTimers = {};
+const DST = {draft: ["To review", "p-todo"], approved: ["Approved", "p-ok"], sent: ["Sent", "p-ok"], rejected: ["Rejected", "p-bad"]};
+
+function scoreEmail(subject, body, company) {
+  const paras = body.trim().split(/\n\s*\n/).map(x => x.trim()).filter(Boolean);
+  const start = /^(hi|hello|dear|hey)\b/i.test(paras[0] || "") ? 1 : 0;
+  const opening = paras[start] || "";
+  let askIdx = -1;
+  paras.forEach((x, k) => { if (k > start && x.includes("?")) askIdx = k; });
+  const main = paras.slice(start, askIdx >= 0 ? askIdx + 1 : paras.length);
+  const words = main.join(" ").split(/\s+/).filter(Boolean).length;
+  const askWords = askIdx >= 0 ? paras[askIdx].split(/\s+/).length : 99;
+  const subjWords = subject.trim() ? subject.trim().split(/\s+/).length : 0;
+  const checks = [
+    {label: `Opens with something about ${company}`, ok: opening.toLowerCase().includes(company.toLowerCase()), pts: 25},
+    {label: "Pitch comes after the opening", ok: !!opening && !/sprinto/i.test(opening), pts: 20},
+    {label: "Ends with one short question", ok: askIdx >= 0 && askWords <= 30, pts: 20},
+    {label: `Short (${words} words)`, ok: words > 0 && words <= 120, pts: 15},
+    {label: "Short subject", ok: subjWords > 0 && subjWords <= 8, pts: 10},
+    {label: "Your name added", ok: !/\[your name\]/i.test(body), pts: 10},
+  ];
+  return {score: checks.reduce((a, c) => a + (c.ok ? c.pts : 0), 0), checks};
+}
+const scls = n => n >= 80 ? "s-high" : n >= 60 ? "s-mid" : "s-low";
+const scoreBox = sc => `<span class="score ${scls(sc.score)}" title="Email score out of 100">${sc.score}<small>/100</small></span>`;
+function scoreCard(sc) {
+  const col = sc.score >= 80 ? "var(--good)" : sc.score >= 60 ? "var(--warn)" : "var(--bad)";
+  return `<div class="ring" style="background:conic-gradient(${col} ${sc.score}%, #e3e3ec 0)"><b style="color:${col}">${sc.score}</b></div>
+    <div style="flex:1"><div class="small" style="font-weight:600;margin-bottom:4px">Email score</div>
+    <ul class="checks">${sc.checks.map(c => `<li class="${c.ok ? "ok" : "no"}">${c.ok ? "✓" : "✗"} ${esc(c.label)}</li>`).join("")}</ul></div>`;
+}
+const dCompany = d => d.trial && d.based_on ? d.based_on : d.company;
+function changed(d) {
+  if (!d.review) return "";
+  return d.review.action === "approved" ? " · no changes" : ` · you changed ${d.review.disagreement}%`;
+}
+function howLine(d) {
+  const how = d.how || "template";
+  let txt = how.startsWith("AI") ? `Written by <b>${esc(how)}</b>` : `Written by the plain template`;
+  if (how.startsWith("template (AI")) txt += ` <span style="color:var(--bad)">(${esc(how.slice(10, -1))})</span>`;
+  if (d.learned_from && d.learned_from.length)
+    txt += ` · learned from: ${d.learned_from.map(x => `${esc(x.company)} (${x.action === "rejected" ? "rejected: " + esc(x.reason || "") : x.action}, ${x.similarity}% similar)`).join(", ")}`;
+  return `<div class="how">${txt}</div>`;
+}
+function inFilter(d) { return efilter === "all" || (efilter === "todo" ? d.status === "draft" : d.status !== "draft"); }
+
+function renderEList() {
+  const todo = drafts.filter(d => d.status === "draft").length;
+  $("nTodo").textContent = todo; $("nDone").textContent = drafts.length - todo; $("nAll").textContent = drafts.length;
+  $("cEmails").textContent = todo || "";
+  document.querySelectorAll("#efilter button").forEach(b => b.classList.toggle("on", b.dataset.f === efilter));
+  const list = drafts.map((d, i) => [d, i]).filter(([d]) => inFilter(d));
+  $("elist").innerHTML = list.length ? list.map(([d, i]) => {
+    const sc = scoreEmail(d.subject, d.body, dCompany(d));
+    const [t, c] = DST[d.status] || [d.status, "p-grey"];
+    const who = d.trial ? "Really sends · your test inbox" : (d.to_name ? esc(d.to_name) + (d.to_title ? ", " + esc(d.to_title) : "") : esc(d.to_email));
+    return `<div class="item ${selD === d.id ? "on" : ""}" data-i="${i}">${avatar(dCompany(d))}
+      <div class="meta"><b>${esc(dCompany(d))}${d.trial ? ` <span class="pill p-todo" style="font-size:10.5px;vertical-align:1px">TRIAL</span>` : ""}</b>
+        <div class="sub">${who}</div>
+        <div class="tags"><span class="pill ${c}">${t}</span><span class="lscore">${scoreBox(sc)}</span></div></div></div>`;
+  }).join("") : `<div class="empty">${efilter === "todo" ? "<b>All caught up</b>No emails waiting for you." : "Nothing here yet."}</div>`;
+}
+function reviewButtons() {
+  return `<button class="btn soft redraft" title="Write a new version using your past edits on similar leads">↻ Redraft from my edits</button>
+          <button class="btn danger rejectbtn">Reject</button>`;
+}
+function rejectedFoot(d) {
+  return `<span class="stamp bad">✗ Rejected: ${esc(d.reject_reason || "no reason")}</span>
+          <button class="btn soft redraft push">↻ Redraft from my edits</button><button class="btn ghost sm undo">Undo</button>`;
+}
+function renderPane() {
+  const i = drafts.findIndex(d => d.id === selD), d = drafts[i];
+  if (!d) { $("drafts").innerHTML = `<div class="empty" style="padding:70px 20px"><b>Pick an email</b>Choose one on the left to read and edit it.</div>`; return; }
+  const sc = scoreEmail(d.subject, d.body, dCompany(d));
+  const locked = d.status !== "draft";
+  let info, foot;
+  if (d.trial) {
+    info = `<div class="kv"><span>From</span><div><b>${esc(d.from_name)}</b> &lt;${esc(d.from_email || "not set")}&gt;</div>
+      ${d.reply_to ? `<span>Replies</span><div>${esc(d.reply_to)}</div>` : ""}
+      <span>To</span><div><b>Test client</b> &lt;${esc(d.to_email)}&gt;</div></div>
+      ${d.based_on ? `<div class="banner info">This is a copy of the <b>${esc(d.based_on)}</b> email. It really sends, but only to your own test inbox.</div>` : ""}`;
+    foot = d.status === "sent"
+      ? `<span class="stamp ok">✓ Sent at ${esc(fmtTime(d.sent_at))}${changed(d)}</span><button class="btn ghost sm undo push">Reset</button>`
+      : d.status === "rejected" ? rejectedFoot(d)
+      : trial.ready ? `${reviewButtons()}<button class="btn pri send push">Send email</button>`
+      : `<span class="saved">Add ${esc(trial.missing.join(", "))} to the settings file to send</span><button class="btn pri send push" disabled>Send email</button>`;
+  } else {
+    const trustLine = d.source !== "hunter.io" ? "found on their website"
+      : d.verification === "valid" ? `<span style="color:var(--good)">✓ confirmed email</span>`
+      : `<span style="color:var(--warn)">likely email (${esc(d.confidence)}% sure)</span>`;
+    info = `<div class="kv"><span>To</span><div><b>${d.to_name ? esc(d.to_name) : "Contact"}</b>${d.to_title ? ", " + esc(d.to_title) : ""}<br>
+      <code style="font-size:12.5px">${esc(d.to_email)}</code> · ${trustLine}</div>
+      <span>Fit</span><div>Company fit score ${esc(d.fit_score)} <span class="faint">(good fit from 50)</span></div></div>`;
+    foot = d.status === "approved"
+      ? `<span class="stamp ok">✓ Approved (not emailed: sending to real leads is off)${changed(d)}</span><button class="btn ghost sm undo push">Undo</button>`
+      : d.status === "rejected" ? rejectedFoot(d)
+      : `${reviewButtons()}<button class="btn pri send push">Approve</button>`;
+  }
+  const [t, c] = DST[d.status] || [d.status, "p-grey"];
+  $("drafts").innerHTML = `<div class="draft" data-i="${i}">
+    <div class="ph">${avatar(dCompany(d))}<div><h2>${esc(dCompany(d))}</h2><div class="small muted">First email${d.trial ? " · trial" : ""}</div></div>
+      <div class="r"><span class="pill ${c}">${t}</span><span class="scorebox">${scoreBox(sc)}</span></div></div>
+    <div class="pb">
+      ${info}
+      <div class="field"><label>Subject</label><input class="inp subj" value="${esc(d.subject)}" ${locked ? "readonly" : ""}></div>
+      <div class="field" style="margin-top:12px"><label>Email</label><textarea class="inp body" style="min-height:280px" ${locked ? "readonly" : ""}>${esc(d.body)}</textarea></div>
+      <div class="scorecard">${scoreCard(sc)}</div>
+      ${howLine(d)}
+      <div class="rejslot"></div>
+      <div class="err derr" style="margin-top:8px"></div>
+    </div>
+    <div class="pf"><span class="saved"></span>${foot}</div></div>`;
+}
+function renderDrafts() {
+  if (!efilterSet && drafts.length) { efilterSet = true; if (!drafts.some(d => d.status === "draft")) efilter = "all"; }
+  if (selD === null || !drafts.some(d => d.id === selD)) {
+    const first = drafts.find(d => d.trial && d.status === "draft") || drafts.find(d => d.status === "draft") || drafts[0];
+    selD = first ? first.id : null;
+  }
+  renderEList(); renderPane(); renderHome();
+}
+async function loadDrafts() {
+  const j = await (await fetch("/api/drafts")).json();
+  drafts = j.drafts; trial = j.trial || trial;
+  applyName(false); renderDrafts();
+  let b = "";
+  if (!drafts.some(d => d.trial) && trial.missing.length)
+    b += `<div class="banner warn">Trial sending is not set up yet. Add ${esc(trial.missing.join(", "))} to the settings file.</div>`;
+  b += `<div class="banner info">🔒 <span>Real leads are never emailed: <b>Approve</b> only marks them as approved. Only the <b>TRIAL</b> email really sends, and only to your own test inbox.</span></div>`;
+  if (!$("myname").value.trim()) b += `<div class="banner warn">Add your name so emails are signed. <button class="btn sm" data-go="settings">Open settings</button></div>`;
+  $("emailBanners").innerHTML = b;
+}
+async function postDraft(action, d, extra = {}) {
+  const r = await fetch("/api/drafts/" + action, {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({id: d.id, subject: d.subject, body: d.body, ...extra})});
+  return r.json();
+}
+document.querySelectorAll("#efilter button").forEach(b => b.onclick = () => { efilter = b.dataset.f; renderEList(); });
+$("elist").onclick = e => {
+  const it = e.target.closest(".item"); if (!it) return;
+  selD = drafts[+it.dataset.i].id; renderEList(); renderPane();
+  if (window.innerWidth < 980) $("drafts").scrollIntoView({behavior: "smooth"});
+};
+$("drafts").addEventListener("input", e => {
+  const card = e.target.closest(".draft"); if (!card) return;
+  const d = drafts[+card.dataset.i];
+  d.subject = card.querySelector(".subj").value;
+  d.body = card.querySelector(".body").value;
+  const sc = scoreEmail(d.subject, d.body, dCompany(d));
+  card.querySelector(".scorebox").innerHTML = scoreBox(sc);
+  card.querySelector(".scorecard").innerHTML = scoreCard(sc);
+  const li = document.querySelector(`#elist .item[data-i="${card.dataset.i}"] .lscore`); if (li) li.innerHTML = scoreBox(sc);
+  card.querySelector(".saved").textContent = "Saving…";
+  clearTimeout(saveTimers[d.id]);
+  saveTimers[d.id] = setTimeout(async () => { await postDraft("save", d); card.querySelector(".saved").textContent = "Saved"; }, 700);
+});
+$("drafts").addEventListener("click", async e => {
+  const card = e.target.closest(".draft"); if (!card) return;
+  const d = drafts[+card.dataset.i], btn = e.target.closest("button"); if (!btn) return;
+  const after = () => { renderEList(); renderPane(); renderHome(); loadLearning(); };
+  if (btn.classList.contains("send") && d.trial) {
+    if (!confirm(`Send this email now?\n\nFrom: ${d.from_name} <${d.from_email}>\nTo: ${d.to_email}\nSubject: ${d.subject}`)) return;
+    clearTimeout(saveTimers[d.id]);
+    btn.disabled = true; btn.textContent = "Sending…";
+    card.querySelector(".derr").textContent = "";
+    await postDraft("save", d);
+    const r = await postDraft("send", d);
+    if (r.error) { card.querySelector(".derr").textContent = r.error; btn.disabled = false; btn.textContent = "Send email"; return; }
+    d.status = "sent"; d.sent_at = new Date().toISOString(); d.review = {action: r.action, disagreement: r.disagreement};
+    after(); loadAgent(); return;
+  }
+  if (btn.classList.contains("rejectbtn")) {
+    const reasons = (learnCfg.reject_reasons || []);
+    card.querySelector(".rejslot").innerHTML = `<div class="rejbox">Why are you rejecting it?
+      <select class="rejreason">${reasons.map(r => `<option>${esc(r)}</option>`).join("")}<option value="">Other / no reason</option></select>
+      <button class="btn sm danger gorej">Reject email</button><button class="btn ghost sm cancelrej">Cancel</button></div>`;
+    return;
+  }
+  if (btn.classList.contains("cancelrej")) { card.querySelector(".rejslot").innerHTML = ""; return; }
+  if (btn.classList.contains("gorej")) {
+    clearTimeout(saveTimers[d.id]);
+    const reason = card.querySelector(".rejreason").value;
+    const r = await postDraft("reject", d, {reason});
+    if (r.error) { card.querySelector(".derr").textContent = r.error; return; }
+    d.status = "rejected"; d.reject_reason = reason; d.review = {action: "rejected", disagreement: 100};
+    after(); return;
+  }
+  if (btn.classList.contains("redraft")) {
+    clearTimeout(saveTimers[d.id]);
+    btn.disabled = true; btn.textContent = "Writing…";
+    const r = await postDraft("redraft", d);
+    if (r.error) { card.querySelector(".derr").textContent = r.error; btn.disabled = false; btn.textContent = "↻ Redraft from my edits"; return; }
+    Object.assign(d, {subject: r.subject, body: r.body, how: r.how, learned_from: r.learned_from,
+                      status: "draft", review: null, reject_reason: null, sent_at: null});
+    applyName(true); renderEList(); renderPane(); return;
+  }
+  if (btn.classList.contains("send")) {
+    clearTimeout(saveTimers[d.id]);
+    const r = await postDraft("send", d);      // only marks as approved; nothing is emailed
+    if (r.error) { card.querySelector(".derr").textContent = r.error; return; }
+    d.status = "approved"; d.review = {action: r.action, disagreement: r.disagreement};
+    after();
+  } else if (btn.classList.contains("undo")) {
+    await postDraft("undo", d);
+    d.status = "draft"; d.sent_at = null; d.review = null; d.reject_reason = null;
+    after();
+  }
+});
+
+/* "Your name" fills [Your name] in every draft that is not approved yet */
+$("myname").value = localStorage.getItem("myname") || "";
+function applyName(save) {
+  const name = $("myname").value.trim();
+  if (!name) return;
+  drafts.forEach(d => {
+    if (d.status !== "draft" || !/\[your name\]/i.test(d.body)) return;
+    d.body = d.body.replace(/\[your name\]/ig, name);
+    if (save) postDraft("save", d);
+  });
+}
+$("myname").addEventListener("change", () => {
+  localStorage.setItem("myname", $("myname").value.trim());
+  agentPost("prefs", {signer_name: $("myname").value.trim()}).then(loadAgent);
+  applyName(true); loadDrafts(); renderHome();
+});
+
+/* ── LEARNING ─────────────────────────────────────────── */
+let learnCfg = {}, learnTotal = 0;
+const ACT = {approved: ["p-ok", "Sent untouched"], edited: ["p-warn", "Edited"], rejected: ["p-bad", "Rejected"]};
+async function loadLearning() {
+  const j = await (await fetch("/api/feedback")).json();
+  learnCfg = j.config || {}; learnTotal = j.total || 0; renderHome();
+  $("learnSub").innerHTML = `Every Send, edit and Reject is saved (<b>${j.total || 0}</b> so far), and new drafts start from your past edits on similar leads.
+    Each decision gets a <b>disagreement score</b>: how much you had to change. The weekly score appears after ${learnCfg.min_outputs} reviews and is flagged above ${learnCfg.flag_above}.`;
+  $("learnWeeks").innerHTML = j.weeks.length ? `<table class="dt"><tr><th>Week</th><th>Contact role</th><th>Reviewed</th>
+      <th>Untouched / edited / rejected</th><th>Disagreement score</th></tr>
+      ${j.weeks.map(w => `<tr><td>${esc(w.week)}</td><td>${esc(w.role)}</td><td>${w.n}</td>
+        <td>${w.untouched} / ${w.edited} / ${w.rejected}</td>
+        <td>${w.score === null ? `<span class="pill p-grey">needs ${w.needed} more</span>`
+            : `<b style="font-size:16px">${w.score}</b> ${w.flag ? `<span class="pill p-bad">⚑ above ${learnCfg.flag_above}</span>` : `<span class="pill p-ok">ok</span>`}`}</td></tr>`).join("")}
+    </table>` : `<div class="empty"><b>No reviews yet</b>Approve, edit or reject an email to start.</div>`;
+  $("learnRecent").innerHTML = j.recent.length ? `<table class="dt"><tr><th>When</th><th>Company</th><th>Contact role</th><th>Your decision</th><th>Score</th></tr>
+      ${j.recent.map(r => `<tr><td>${esc(new Date(r.created_at).toLocaleString([], {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}))}</td>
+        <td>${esc(r.company)}</td><td>${esc(r.role)}</td>
+        <td><span class="pill ${ACT[r.action][0]}">${ACT[r.action][1]}</span>${r.reason ? ` <span class="muted">${esc(r.reason)}</span>` : ""}</td>
+        <td>${r.disagreement}</td></tr>`).join("")}</table>` : `<div class="empty">Nothing yet.</div>`;
+}
+
+/* ── CONVERSATIONS (Book Meeting agent) ───────────────── */
+let agentData = {status: {}, conversations: []}, selC = null;
+const ST = {waiting_reply: ["Waiting for reply", "p-grey"], waiting_you: ["Needs you", "p-todo"], handed_to_you: ["Handed to you", "p-warn"],
+            follow_up: ["Follow-up planned", "p-blue"], booked: ["Meeting booked", "p-ok"], closed: ["Closed", "p-bad"]};
+const needsYou = c => ["waiting_you", "handed_to_you"].includes(c.status);
+const simOpen = new Set();
+let agentSig = "";
+async function loadAgent(force = true) {
+  const fresh = await (await fetch("/api/agent")).json();
+  const st0 = fresh.status || {};
+  // a new browser has no saved name: use the one the agent already signs with
+  if (!$("myname").value.trim() && st0.signer_name && document.activeElement !== $("myname")) $("myname").value = st0.signer_name;
+  const mine = $("myname").value.trim();
+  if (mine && st0.signer_name !== mine) { await agentPost("prefs", {signer_name: mine}); st0.signer_name = mine; }
+  const sig = JSON.stringify([fresh.conversations, {...st0, last_check: 0, checking: 0}]);
+  const before = (agentData.conversations || []).flatMap(c => c.events).filter(e => e.kind === "reply_in").length;
+  agentData = fresh;
+  if (!force && sig === agentSig) {          // nothing new: only update the "checked … ago" text
+    document.querySelectorAll(".lastchk").forEach(el => el.textContent = el.dataset.pre + ago(st0.last_check));
+    return;
+  }
+  agentSig = sig;
+  renderAgent();
+  const after = (fresh.conversations || []).flatMap(c => c.events).filter(e => e.kind === "reply_in").length;
+  if (!force && after > before) toast("New customer reply received. The agent is handling it.");
+}
+function toast(msg) {
+  let t = document.querySelector(".toast");
+  if (!t) { t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 6000);
+}
+function meetLabel(c) { return ((c.events.filter(e => e.kind === "booked").slice(-1)[0] || {}).text || "Meeting booked").replace(/^Meeting booked[^:]*:\s*/, ""); }
+function calIcon(iso) {
+  const d = iso ? new Date(iso) : null;
+  return `<div class="cal"><i>${d ? d.toLocaleDateString([], {month: "short"}) : "—"}</i><b>${d ? d.getDate() : "?"}</b></div>`;
+}
+function renderAgent() {
+  const st = agentData.status || {}, g = st.google || {}, cs = agentData.conversations || [];
+  $("cConvs").textContent = cs.filter(needsYou).length || "";
+  /* sidebar status */
+  const dot = ok => `<span class="dot ${ok ? "ok" : "no"}"></span>`;
+  $("sysbox").innerHTML = `<div class="t">Agent status</div>
+    <div class="sysrow">${dot(g.connected)}Gmail &amp; Calendar</div>
+    <div class="sysrow">${dot(st.crm && st.crm.connected)}Zoho CRM</div>
+    <div class="sysrow">${dot(!!st.gemini)}Gemini AI</div>
+    <div class="sysrow">${dot(st.cloud && st.cloud.enabled && st.cloud.last_sync && !st.cloud.error)}Supabase</div>
+    <div class="sysrow" style="margin-top:4px">Auto-send <b style="margin-left:auto;color:${st.auto_send ? "var(--good)" : "var(--muted)"}">${st.auto_send ? "On" : "Off"}</b></div>
+    ${st.last_check ? `<div class="sysrow faint"><span class="lastchk" data-pre="Inbox checked ">Inbox checked ${esc(ago(st.last_check))}</span></div>` : ""}`;
+  /* settings page */
+  const srow = (ok, icon, name, sub, action = "") => `<div class="setrow"><div class="ico">${icon}</div>
+      <div class="meta"><b>${name}</b><span>${sub}</span></div>${action || `<span class="pill ${ok ? "p-ok" : "p-bad"}">${ok ? "✓ Connected" : "Not connected"}</span>`}</div>`;
+  const gAct = g.connecting ? `<span class="pill p-grey">Waiting for sign-in in your browser…</span>`
+    : g.connected && !g.can_send ? `<button class="btn pri sm" id="gconnect" title="Sign in again and tick the new 'send email' permission">Allow sending</button>`
+    : g.connected ? "" : g.connecting ? `<span class="pill p-grey">Waiting for sign-in in your browser…</span>`
+    : g.client_file ? `<button class="btn pri sm" id="gconnect">Connect Google</button>` : `<span class="pill p-bad">Setup file missing</span>`;
+  const zAct = st.crm && st.crm.connected ? "" : `<button class="btn pri sm" id="zconnect">Connect Zoho</button>`;
+  if (!document.activeElement || document.activeElement.id !== "autosend")
+  $("conn").innerHTML =
+    srow(g.connected, "📬", "Gmail &amp; Google Calendar", g.connected ? `Reads replies${g.can_send ? ", sends emails" : ""} and books meetings as ${esc(g.account || "your account")}${g.can_send ? "" : " · sending not allowed yet"}` : "Needed to read replies and book meetings", gAct) +
+    srow(st.crm && st.crm.connected, "🗂️", "Zoho CRM", "Leads, notes and meetings are logged here", zAct) +
+    srow(!!st.gemini, "✨", "Gemini AI", "Writes emails and decides how to answer replies") +
+    (() => { const cl = st.cloud || {};
+      const ok = cl.enabled && cl.last_sync && !cl.error;
+      const sub = !cl.enabled ? "Add DATABASE_URL to .env to keep an online copy"
+        : cl.error ? esc(cl.error)
+        : cl.last_sync ? `Online copy of every table · updated <span class="lastchk" data-pre="">${esc(ago(cl.last_sync))}</span>`
+        : "Connecting…";
+      return srow(ok, "🗄️", "Supabase database", sub, ok ? "" : cl.enabled && !cl.error ? `<span class="pill p-grey">Syncing…</span>` : ""); })() +
+    `<div class="setrow"><div class="ico">⚡</div><div class="meta"><b>Auto-send replies</b>
+      <span>When on, the agent sends replies that pass every check without waiting for you. Pricing questions and anything unusual still come to you.</span></div>
+      <label class="toggle" title="Auto-send replies"><input type="checkbox" id="autosend" ${st.auto_send ? "checked" : ""}></label></div>`;
+  /* conversations header */
+  const lastErr = st.last_result && st.last_result.error ? `<div class="banner warn">${esc(st.last_result.error)}</div>` : "";
+  $("convAct").innerHTML = `<span class="pill ${st.auto_send ? "p-ok" : "p-grey"}" title="Change in Settings">⚡ Auto-send ${st.auto_send ? "on" : "off"}</span>
+    <span class="saved"><span class="live"></span>Live · checks Gmail every ${st.poll_seconds || 30} s${st.last_check ? ` · <span class="lastchk" data-pre="last ">last ${esc(ago(st.last_check))}</span>` : ""}</span>
+    <button class="btn pri" id="checknow" ${g.connected ? "" : "disabled"}>${st.checking ? "Checking…" : "↻ Check inbox now"}</button>`;
+  $("convBanners").innerHTML = lastErr + (g.connected ? "" : `<div class="banner warn">Connect Google to read replies. <button class="btn sm" data-go="settings">Open settings</button></div>`);
+  /* list + pane */
+  if (selC === null || !cs.some(c => c.id === selC)) selC = (cs.find(needsYou) || cs[0] || {}).id ?? null;
+  $("clist").innerHTML = cs.length ? cs.map(c => {
+    const [t, k] = ST[c.status] || [c.status, "p-grey"];
+    const lastIn = c.events.filter(e => e.kind === "reply_in").slice(-1)[0];
+    return `<div class="item ${selC === c.id ? "on" : ""}" data-c="${c.id}">${avatar(c.company)}
+      <div class="meta"><b>${esc(c.company)}</b><div class="sub">${lastIn ? "“" + esc(lastIn.text.slice(0, 60)) + "”" : esc(c.customer_name || c.customer_email)}</div>
+        <div class="tags"><span class="pill ${k}">${t}</span></div></div><span class="when">${esc(ago(c.updated_at))}</span></div>`;
+  }).join("") : `<div class="empty"><b>No conversations yet</b>Send the TRIAL email in <a href="#" data-go="emails">Emails</a>; replies show up here.</div>`;
+  const c = cs.find(x => x.id === selC);
+  $("convs").innerHTML = c ? convPane(c) : `<div class="empty" style="padding:70px 20px"><b>No conversation selected</b>Conversations start when a sent email gets a reply.</div>`;
+  _fillName();
+  renderHome();
+}
+function eventHtml(e) {
+  const tm = `<small>${esc(fmtTime(e.at))}</small>`;
+  if (e.kind === "reply_in") return `<div class="msg them"><span class="h">Customer · ${esc(fmtTime(e.at))}</span>${esc(e.text)}</div>`;
+  if (e.kind === "sent") return `<div class="msg us"><span class="h">First email · ${esc(fmtTime(e.at))}</span>${esc((e.data && e.data.body) || e.text)}</div>`;
+  if (e.kind === "reply_sent") {
+    const auto = /automatically/i.test(e.text);
+    return `<div class="msg us ${auto ? "auto" : ""}"><span class="h">${auto ? "⚡ Sent automatically by the agent" : "Sent by you"} · ${esc(fmtTime(e.at))}</span>${esc((e.data && e.data.body) || e.text)}</div>`;
+  }
+  if (e.kind === "booked") return `<div class="sys good">📅 ${esc(e.text)} ${tm}</div>`;
+  if (e.kind === "error") return `<div class="sys bad">⚠ ${esc(e.text)} ${tm}</div>`;
+  const slots = e.data && e.data.slots && e.data.slots.length ? `: ${e.data.slots.map(esc).join(" · ")}` : "";
+  const ic = e.kind === "decision" ? "🤖" : /calendar/i.test(e.text) ? "📆" : /zoho|crm/i.test(e.text) ? "🗂️" : /correction/i.test(e.text) ? "🧠" : "•";
+  return `<div class="sys">${ic} <span>${esc(e.text)}${slots}</span> ${tm}</div>`;
+}
+function convPane(c) {
+  const st = agentData.status || {};
+  const when = c.follow_up_at ? new Date(c.follow_up_at).toLocaleDateString([], {weekday: "short", day: "numeric", month: "short"}) : "";
+  const NEXT = {
+    waiting_reply: ["wait", "⏳", `<b>Waiting for the customer.</b> The agent checks Gmail every 10 seconds. ${st.auto_send ? "Its answer will be sent automatically." : "You approve its answer before it is sent."}`],
+    waiting_you: ["you", "✋", `<b>Your turn:</b> the agent wrote the reply below but did not send it${!st.auto_send ? " (auto-send is off)" : !st.signer_name ? " (add your name in Settings first)" : ""}. Edit it if you like, then press <b>Send reply</b>.`],
+    handed_to_you: ["warn", "🙋", "<b>Your turn:</b> the customer asked something the agent should not answer alone. Reply to them yourself."],
+    follow_up: ["wait", "🗓️", `<b>Not now.</b> The agent will follow up on ${esc(when)}.`],
+    booked: ["good", "✅", "<b>Meeting booked.</b> It's in your Google Calendar and logged in Zoho CRM."],
+    closed: ["warn", "🙏", c.draft && c.draft.intent === "goodbye"
+      ? "<b>Not interested.</b> The agent wrote a short thank-you note below. Send it to close politely."
+      : "<b>Not interested.</b> The agent thanked them and closed the lead. It won't email again, but if they write back later, it will answer."],
+  };
+  const [cls, ic, txt] = NEXT[c.status] || ["wait", "•", ""];
+  const [t, k] = ST[c.status] || [c.status, "p-grey"];
+  let meet = "";
+  if (c.meeting) meet = `<div class="meetcard">${calIcon(c.meeting.start)}<div style="flex:1;min-width:0"><b>${esc(meetLabel(c))}</b>
+      <div class="small" style="color:#165c39">30-min intro call · Google Meet</div>
+      <div style="display:flex;gap:14px;margin-top:4px;flex-wrap:wrap">${c.meeting.meet ? `<a href="${esc(c.meeting.meet)}" target="_blank">Join Meet ↗</a>` : ""}${c.meeting.link ? `<a href="${esc(c.meeting.link)}" target="_blank">Open in Google Calendar ↗</a>` : ""}</div></div></div>`;
+  let compose = "";
+  if (c.draft) compose = `<div class="compose rd" data-draft="${c.draft.id}" data-conv="${c.id}">
+      <div class="top"><b>🤖 The agent's reply</b>${c.draft.book_slot ? `<span class="pill p-ok">books the call when sent</span>` : ""}<span class="saved" style="margin-left:auto"></span></div>
+      <input class="inp rsubj" value="${esc(c.draft.subject)}" style="font-weight:600;margin-bottom:8px">
+      <textarea class="inp rbody" style="min-height:160px">${esc(c.draft.body)}</textarea>
+      <div class="rejslot"></div><div class="err derr" style="margin-top:6px"></div>
+      <div class="row"><button class="btn soft ragain">↻ Redraft</button><button class="btn danger rrej">Reject</button>
+        <button class="btn pri rsend" style="margin-left:auto">Send reply</button></div></div>`;
+  const sim = ["handed_to_you", "waiting_reply", "follow_up", "waiting_you", "booked"].includes(c.status)
+    ? `<details class="sim" ${simOpen.has(c.id) ? "open" : ""} data-c="${c.id}"><summary>🧪 Test without email: type a reply as the customer</summary>
+      <textarea class="inp simtext" placeholder="e.g. Could we talk Thursday afternoon?"></textarea>
+      <button class="btn soft sm simgo" data-conv="${c.id}" style="margin-top:8px">Run the agent on this reply</button></details>` : "";
+  return `<div class="ph">${avatar(c.company)}<div><h2>${esc(c.company)}</h2>
+      <div class="small muted">${esc(c.customer_name || "")}${c.customer_name ? " · " : ""}${esc(c.customer_email)}</div></div>
+      <div class="r"><span class="pill ${k}">${t}${c.status === "follow_up" && when ? " · " + esc(when) : ""}</span>
+        <button class="btn ghost sm delconv" data-conv="${c.id}" title="Delete this conversation"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>Delete</button></div></div>
+    <div class="pb">
+      <div class="nextbox ${cls}"><span>${ic}</span><span>${txt}</span></div>
+      ${meet}${compose}
+      <div class="small muted" style="margin:16px 0 8px;font-weight:600">Conversation · “${esc(c.subject)}”</div>
+      <div class="thread">${c.events.map(eventHtml).join("")}</div>
+      ${sim}
+    </div>`;
+}
+$("convs").addEventListener("toggle", e => {
+  if (!e.target.matches || !e.target.matches("details.sim")) return;
+  const id = +e.target.dataset.c; e.target.open ? simOpen.add(id) : simOpen.delete(id);
+}, true);
+$("clist").onclick = e => {
+  const it = e.target.closest(".item"); if (!it) return;
+  selC = +it.dataset.c; renderAgent();
+  if (window.innerWidth < 980) $("convs").scrollIntoView({behavior: "smooth"});
+};
+async function agentPost(action, payload) {
+  const r = await fetch("/api/agent/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
+  return r.json();
+}
+$("conn").addEventListener("change", async e => {
+  if (e.target.id !== "autosend") return;
+  await agentPost("prefs", {auto_send: e.target.checked}); e.target.blur(); loadAgent();
+});
+document.addEventListener("click", async e => {
+  const id = e.target.id;
+  if (id === "zconnect") {
+    e.target.disabled = true; e.target.textContent = "Connecting…";
+    const r = await agentPost("connect_zoho", {});
+    if (r.error) alert(r.error);
+    loadAgent(); return;
+  }
+  if (id === "gconnect") { await agentPost("connect_google", {}); loadAgent(); setTimeout(loadAgent, 8000); }
+  if (id === "checknow") {
+    e.target.disabled = true; e.target.textContent = "Checking…";
+    await agentPost("check", {}); loadAgent(); loadLearning();
+  }
+});
+$("convs").addEventListener("click", async e => {
+  const btn = e.target.closest("button"); if (!btn) return;
+  if (btn.classList.contains("delconv")) {
+    const c = (agentData.conversations || []).find(x => x.id === +btn.dataset.conv) || {};
+    const msg = `Delete the conversation with ${c.customer_name || c.customer_email || "this customer"} (${c.company || ""})?\n\n`
+      + "It disappears from the dashboard and the agent stops replying to it."
+      + (c.meeting ? "\nThe booked meeting stays in your Google Calendar and Zoho CRM: cancel it there if needed." : "")
+      + "\nEmails already sent stay in Gmail.";
+    if (!confirm(msg)) return;
+    const r = await agentPost("delete_conv", {conv_id: +btn.dataset.conv});
+    if (r && r.error) { alert(r.error); return; }
+    selC = null; toast("Conversation deleted."); loadAgent(); return;
+  }
+  if (btn.classList.contains("simgo")) {
+    const box = btn.closest(".sim").querySelector(".simtext");
+    btn.disabled = true; btn.textContent = "Agent is thinking…";
+    const r = await agentPost("simulate", {conv_id: +btn.dataset.conv, text: box.value});
+    if (r.error) alert(r.error);
+    loadAgent(); return;
+  }
+  const rd = btn.closest(".rd"); if (!rd) return;
+  const id = +rd.dataset.draft, err = rd.querySelector(".derr");
+  const subject = rd.querySelector(".rsubj").value, body = rd.querySelector(".rbody").value;
+  if (btn.classList.contains("rsend")) {
+    if (/\[your name\]/i.test(body)) { err.textContent = 'Add your name: the reply still says "[Your name]".'; return; }
+    if (!confirm(`Send this reply now?\n\nTo: ${agentData.conversations.find(c => c.id === +rd.dataset.conv).customer_email}\nSubject: ${subject}`)) return;
+    btn.disabled = true; btn.textContent = "Sending…";
+    const r = await agentPost("send", {id, subject, body});
+    if (r.error) { err.textContent = r.error; btn.disabled = false; btn.textContent = "Send reply"; return; }
+    loadAgent(); loadLearning();
+  } else if (btn.classList.contains("rrej")) {
+    rd.querySelector(".rejslot").innerHTML = `<div class="rejbox">Why? <select class="rejreason">
+      <option>Wrong times</option><option>Too long</option><option>Wrong tone</option><option>Should have asked me first</option>
+      <option>Wrong facts</option><option value="">Other</option></select><button class="btn sm danger gorej">Reject reply</button></div>`;
+  } else if (btn.classList.contains("gorej")) {
+    const r = await agentPost("reject", {id, reason: rd.querySelector(".rejreason").value});
+    if (r.error) { err.textContent = r.error; return; }
+    loadAgent(); loadLearning();
+  } else if (btn.classList.contains("ragain")) {
+    btn.disabled = true; btn.textContent = "Writing…";
+    await agentPost("redraft", {conv_id: +rd.dataset.conv}); loadAgent();
+  }
+});
+$("convs").addEventListener("input", e => {
+  const rd = e.target.closest(".rd"); if (!rd || !e.target.matches(".rsubj,.rbody")) return;
+  clearTimeout(saveTimers["r" + rd.dataset.draft]);
+  saveTimers["r" + rd.dataset.draft] = setTimeout(async () => {
+    await agentPost("save", {id: +rd.dataset.draft, subject: rd.querySelector(".rsubj").value, body: rd.querySelector(".rbody").value});
+    rd.querySelector(".saved").textContent = "Saved";
+  }, 700);
+});
+function _fillName() {
+  const n = $("myname").value.trim(); if (!n) return;
+  document.querySelectorAll(".rd .rbody").forEach(t => { if (/\[your name\]/i.test(t.value)) { t.value = t.value.replace(/\[your name\]/ig, n); t.dispatchEvent(new Event("input", {bubbles: true})); } });
+}
+
+/* ── HOME ─────────────────────────────────────────────── */
+function renderHome() {
+  const name = $("myname").value.trim().split(/\s+/)[0];
+  const h = new Date().getHours();
+  $("hello").textContent = `${h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"}${name ? ", " + name : ""}.`;
+  const cs = agentData.conversations || [], st = agentData.status || {};
+  const toReview = drafts.filter(d => d.status === "draft").length;
+  const needConv = cs.filter(needsYou).length;
+  const flags = leads.filter(l => l.status === "flag").length;
+  const card = (n, title, sub, go) => `<div class="card ${n ? "" : "zero"}" data-go="${go}"><div class="num">${n}</div><b>${title}</b><span class="small muted">${sub}</span><span class="go">Open →</span></div>`;
+  $("todo").innerHTML =
+    card(toReview, "Emails to review", "First emails waiting for your OK", "emails") +
+    card(needConv, "Replies need you", "Customers waiting for your answer", "convs") +
+    card(flags, "Leads to check", "The tool wasn't sure about these", "leads");
+  const replied = cs.filter(c => c.events.some(e => e.kind === "reply_in")).length;
+  const booked = cs.filter(c => c.meeting).length;
+  const fits = leads.filter(l => l.status === "fit").length;
+  $("hL").textContent = leads.length; $("hL2").textContent = `${fits} good fit${fits === 1 ? "" : "s"}`;
+  $("hE").textContent = toReview; $("hE2").textContent = `${drafts.length} written`;
+  $("hM").textContent = booked; $("hM2").textContent = `${replied} replied`;
+  $("hF").textContent = learnTotal; $("hF2").textContent = "from your edits";
+  const steps = [[leads.length, "Companies checked"], [leads.filter(l => l.status === "fit").length, "Good fits"],
+    [drafts.length, "Emails written"], [drafts.filter(d => ["approved", "sent"].includes(d.status)).length, "Approved / sent"],
+    [replied, "Replied"], [booked, "Meetings booked"]];
+  const lbl = ["checked", "good fits", "written", "sent", "replied", "booked"];
+  $("funnel").innerHTML = steps.map(([n], i) => `<span class="st ${i === 5 && n ? "win" : ""}" title="${steps[i][1]}"><b>${n}</b>${lbl[i]}</span>`).join("");
+  const ms = cs.filter(c => c.meeting).sort((a, b) => String(a.meeting.start).localeCompare(String(b.meeting.start)));
+  $("meetings").innerHTML = ms.length ? ms.slice(0, 2).map(c => `<div class="mtg">${calIcon(c.meeting.start)}<div style="flex:1;min-width:0"><b>${esc(c.company)}</b>
+      <div class="small muted">${esc(meetLabel(c))}</div></div>
+      ${c.meeting.meet ? `<a class="btn sm" href="${esc(c.meeting.meet)}" target="_blank">Join</a>` : ""}</div>`).join("")
+    : `<div class="muted small" style="padding:6px 0">No meetings yet. They show here when the agent books one.</div>`;
+  const evs = cs.flatMap(c => c.events.map(e => ({...e, company: c.company}))).filter(e => e.kind !== "tool").sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 5);
+  const DOT = {reply_in: "in", reply_sent: "out", sent: "out", booked: "book", error: "err"};
+  const plain = e => e.kind === "reply_in" ? `replied: “${e.text.replace(/\s+On (Mon|Tue|Wed|Thu|Fri|Sat|Sun),? [\s\S]*$/, "").trim()}”` : e.kind === "booked" ? "meeting booked" : e.kind === "reply_sent" || e.kind === "sent" ? "reply sent" : e.text.replace(/;.*$/, "").toLowerCase();
+  $("feed").innerHTML = evs.length ? evs.map(e => `<li title="${esc(e.text)}"><span class="dot ${DOT[e.kind] || ""}"></span><span class="tx"><b>${esc(e.company)}</b> · ${esc(plain(e))}</span><span class="when">${esc(ago(e.at))}</span></li>`).join("")
+    : `<li class="muted">Nothing yet. Activity appears once the first email is sent.</li>`;
+  let al = "";
+  const g = st.google || {};
+  if (st.google && !g.connected) al += `<div class="banner warn">Google isn't connected, so the agent can't read replies or book meetings. <button class="btn sm" data-go="settings">Fix in Settings</button></div>`;
+  if (!$("myname").value.trim()) al += `<div class="banner warn">Add your name so emails and replies are signed. <button class="btn sm" data-go="settings">Add name</button></div>`;
+  $("homeAlerts").innerHTML = al;
+}
+
+document.querySelectorAll(".hc").forEach(hc => {
+  hc.addEventListener("click", e => {
+    if (e.target.closest("button")) return;
+    if (matchMedia("(hover: none)").matches) { hc.classList.toggle("flipped"); return; }
+    hc.querySelector(".back .btn").click();
+  });
+  hc.addEventListener("keydown", e => { if (e.key === "Enter") hc.querySelector(".back .btn").click(); });
+});
+
+/* hide / show the left menu */
+function setNav(hidden) {
+  document.querySelector(".app").classList.toggle("navhidden", hidden);
+  localStorage.setItem("navHidden", hidden ? "1" : "");
+  setTimeout(evenCards, 50);
+}
+$("navClose").onclick = () => setNav(true);
+$("navOpen").onclick = () => setNav(false);
+if (localStorage.getItem("navHidden")) document.querySelector(".app").classList.add("navhidden");
+
+/* all four cards as tall as the tallest one, so the row stays even */
+function evenCards() {
+  const flips = [...document.querySelectorAll(".hc .flip")];
+  flips.forEach(f => f.style.minHeight = "");
+  const tallest = Math.max(...flips.map(f => f.getBoundingClientRect().height));
+  flips.forEach(f => f.style.minHeight = tallest + "px");
+}
+window.addEventListener("resize", () => { clearTimeout(window._ev); window._ev = setTimeout(evenCards, 120); });
+window.addEventListener("load", evenCards);
+document.fonts && document.fonts.ready.then(evenCards);
+
+/* ── start ───────────────────────────────────────────── */
+showView(localStorage.getItem("view") || "home");
+loadLeads();
+loadAgent();
+setInterval(() => { if (!document.querySelector(".rd textarea:focus,.rd input:focus,.simtext:focus")) loadAgent(false); }, 5000);
+loadLearning();
+loadDrafts();
+</script>
+</body>
+</html>

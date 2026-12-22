@@ -1,0 +1,171 @@
+"""The scraping loop, per company:
+
+  scrape homepage -> extract data -> qualify -> (needs more info) fetch another page -> extract -> qualify ...
+  until: fit (enough evidence), drop (not a fit), or flag (limit of extra pages reached).
+"""
+from __future__ import annotations
+
+import logging
+import re
+from urllib.parse import urlparse
+
+from .fetch import FetchError, Fetcher, parse_html
+from .models import Candidate, Company, Decision, Page, Result
+from .qualify import qualify
+
+log = logging.getLogger("scraper.loop")
+
+ATS_PATTERNS = [
+    ("greenhouse", re.compile(r"(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_board(?:/js)?\?for=)?([A-Za-z0-9_-]+)")),
+    ("lever", re.compile(r"jobs\.lever\.co/([A-Za-z0-9_.-]+)")),
+    ("ashby", re.compile(r"jobs\.ashbyhq\.com/([A-Za-z0-9_.-]+)")),
+]
+SKIP_EXT = re.compile(r"\.(pdf|png|jpe?g|gif|svg|webp|zip|mp4|xml|json|css|js)$", re.I)
+
+
+def _host(url: str) -> str:
+    h = urlparse(url).netloc.lower()
+    return h[4:] if h.startswith("www.") else h
+
+
+def discover(page: Page, base_host: str, cfg: dict) -> list[Candidate]:
+    """Classify links on a page into page kinds we might want to fetch next."""
+    out: list[Candidate] = []
+    for href, text in page.links:
+        for provider, rx in ATS_PATTERNS:
+            m = rx.search(href)
+            if m and m.group(1).lower() not in ("embed", "v1"):
+                out.append(Candidate(url=f"{provider}:{m.group(1)}", kind="jobs", ats=(provider, m.group(1))))
+        if not href.startswith("http"):
+            continue
+        host, path = _host(href), urlparse(href).path
+        same_site = host == base_host or host.endswith("." + base_host)
+        trust_host = any(t in host for t in cfg["trust_hosts"])
+        if not (same_site or trust_host) or SKIP_EXT.search(path) or (same_site and path.strip("/") == ""):
+            continue
+        if trust_host:
+            out.append(Candidate(url=href, kind="trust", depth=path.count("/")))
+            continue
+        haystack = f"{path} {host.split('.')[0]} {text}".lower()
+        for kind in cfg["page_priority"]:
+            if any(pat in haystack for pat in cfg["link_patterns"].get(kind, [])):
+                out.append(Candidate(url=href, kind=kind, depth=path.rstrip("/").count("/")))
+                break
+    return out
+
+
+def guesses(home_url: str, found: list[Candidate], cfg: dict) -> list[Candidate]:
+    p = urlparse(home_url)
+    origin = f"{p.scheme}://{p.netloc}"
+    have = {c.kind for c in found}
+    return [Candidate(url=origin + path, kind=kind, guess=True, depth=9)
+            for kind, paths in cfg["path_guesses"].items() if kind not in have for path in paths]
+
+
+def pick_next(queue: list[Candidate], seen: set, fetched_kinds: list, missing: list, emap: dict):
+    """Prefer page kinds that could show a still-missing signal, then the configured priority."""
+    priority = emap["loop"]["page_priority"]
+    wanted = {k for n in missing for k in emap["signals"][n].get("look_on", [])}
+
+    def key(c: Candidate):
+        return (c.kind not in wanted, c.kind in fetched_kinds,
+                priority.index(c.kind) if c.kind in priority else 99, c.guess, c.depth)
+
+    for c in sorted(queue, key=key):
+        if c.url not in seen:
+            return c
+    return None
+
+
+def fetch_ats(fetcher: Fetcher, provider: str, token: str) -> Page:
+    """Public job-board APIs (no scraping needed) -> a 'jobs' page listing open role titles."""
+    if provider == "greenhouse":
+        data = fetcher.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs", False, "application/json").json()
+        titles, url = [j.get("title", "") for j in data.get("jobs", [])], f"https://boards.greenhouse.io/{token}"
+    elif provider == "lever":
+        data = fetcher.get(f"https://api.lever.co/v0/postings/{token}?mode=json", False, "application/json").json()
+        titles, url = [j.get("text", "") for j in data], f"https://jobs.lever.co/{token}"
+    else:
+        data = fetcher.get(f"https://api.ashbyhq.com/posting-api/job-board/{token}", False, "application/json").json()
+        titles, url = [j.get("title", "") for j in data.get("jobs", [])], f"https://jobs.ashbyhq.com/{token}"
+    text = f"{len(titles)} open roles on {provider}: " + "; ".join(t for t in titles[:150] if t)
+    return Page(url=url, kind="jobs", title=f"{token} jobs", text=text)
+
+
+def fetch_candidate(c: Candidate, fetcher: Fetcher, home: Page) -> Page:
+    if c.ats:
+        return fetch_ats(fetcher, *c.ats)
+    r = fetcher.get(c.url)
+    if "html" not in r.headers.get("Content-Type", "html"):
+        raise FetchError(f"{c.url}: not HTML")
+    if c.guess and urlparse(r.url).path.strip("/") == urlparse(home.url).path.strip("/"):
+        raise FetchError(f"{c.url}: redirected to homepage")   # soft 404
+    page = parse_html(r.text, r.url, c.kind)
+    if page.text == home.text:
+        raise FetchError(f"{c.url}: same content as homepage (JavaScript shell or soft 404)")
+    return page
+
+
+def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict) -> Result:
+    cfg = emap["loop"]
+    res = Result(company=company)
+    if company.domain_note:
+        res.notes.append(company.domain_note)
+    home_url = company.url or f"https://{company.domain}"
+    try:
+        r = fetcher.get(home_url)
+    except FetchError as e:
+        res.decision = Decision("flag", 0, f"Homepage could not be fetched: {e}")
+        return res
+    home = parse_html(r.text, r.url, "homepage")
+    res.pages.append(home)
+    log.info("   homepage %s (%d chars)", home.url, len(home.text))
+    if len(home.text) < cfg["min_homepage_chars"]:
+        res.notes.append("Homepage has little text; it may be rendered by JavaScript.")
+
+    base_host = _host(r.url)
+    queue = discover(home, base_host, cfg)
+    queue += guesses(r.url, queue, cfg)
+    seen = {home_url, home.url}
+    max_extra, extra, attempts = cfg["max_extra_pages"], 0, 0
+    max_attempts = max_extra * 3
+
+    while True:
+        ev = extractor.extract(company, res.pages)
+        can_more = extra < max_extra and attempts < max_attempts and any(c.url not in seen for c in queue)
+        dec = qualify(ev, emap, company.funding_round, can_more)
+        res.evidence, res.decision = ev, dec
+        res.iterations.append({"iteration": len(res.iterations) + 1, "status": dec.status, "score": dec.score,
+                               "reason": dec.reason, "pages": len(res.pages), "mode": ev.get("mode")})
+        log.info("   iteration %d: %s", len(res.iterations), dec.reason)
+        if dec.status != "needs_more_info":
+            break
+
+        page = None
+        while page is None and attempts < max_attempts and extra < max_extra:
+            cand = pick_next(queue, seen, [p.kind for p in res.pages], dec.missing, emap)
+            if cand is None:
+                break
+            seen.add(cand.url)
+            attempts += 1
+            try:
+                page = fetch_candidate(cand, fetcher, home)
+                log.info("   + %s page %s", cand.kind, page.url)
+            except (FetchError, ValueError) as e:
+                log.debug("   - %s: %s", cand.url, e)
+        if page is None:
+            # nothing else reachable: decide with what we have
+            dec = qualify(ev, emap, company.funding_round, False)
+            res.decision = dec
+            res.iterations.append({"iteration": len(res.iterations) + 1, "status": dec.status, "score": dec.score,
+                                   "reason": dec.reason, "pages": len(res.pages), "mode": ev.get("mode")})
+            log.info("   no more pages: %s", dec.reason)
+            break
+        res.pages.append(page)
+        extra += 1
+        seen.add(page.url)
+        queue += discover(page, base_host, cfg)
+
+    if not company.name:
+        company.name = res.evidence.get("company_name") or home.title.split("|")[0].strip() or company.domain
+    return res

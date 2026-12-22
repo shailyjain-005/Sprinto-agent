@@ -1,0 +1,291 @@
+"""Offline tests: local fixture websites, keyword-rule extraction, a fake Hunter.io.
+
+Run:  python -m unittest discover -s tests -v
+"""
+import functools
+import tempfile
+import threading
+import unittest
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from scraper.ai import Extractor, heuristic_companies, verify
+from scraper.config import load_evidence_map
+from scraper.contacts import find_contact, pick_poc
+from scraper.db import DB
+from scraper.fetch import Fetcher, parse_html
+from scraper.loop import process_company
+from scraper.models import Company, Page
+from scraper.report import write_daily_record
+from scraper.sources import load_input
+
+FIX = Path(__file__).parent / "fixtures"
+EMAP = load_evidence_map()
+
+
+class Quiet(SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+def serve(folder):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=str(FIX / folder)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"127.0.0.1:{srv.server_address[1]}"
+
+
+class FakeHunter:
+    def __init__(self, emails):
+        self.emails = emails
+
+    def domain_search(self, domain, department=None, limit=10):
+        return self.emails
+
+
+class PipelineTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.servers = {name: serve(name) for name in ("fitco", "thinco", "consumerco")}
+        cls.fetcher = Fetcher("test-bot", delay=0)
+        cls.ex = Extractor("", "none", EMAP, enabled=False)
+
+    @classmethod
+    def tearDownClass(cls):
+        for srv, _ in cls.servers.values():
+            srv.shutdown()
+
+    def company(self, name):
+        host = self.servers[name][1]
+        return Company(domain=host, url=f"http://{host}/")
+
+    def test_fit_company_loops_to_trust_page_and_finds_poc(self):
+        res = process_company(self.company("fitco"), self.fetcher, self.ex, EMAP)
+        self.assertEqual(res.decision.status, "fit", res.decision.reason)
+        kinds = [p.kind for p in res.pages]
+        self.assertEqual(kinds[0], "homepage")
+        self.assertIn("trust", kinds)                       # went looking for the compliance gap
+        self.assertLessEqual(len(kinds) - 1, EMAP["loop"]["max_extra_pages"])
+        self.assertTrue(res.evidence["signals"]["compliance_gap"]["present"])
+        self.assertGreater(len(res.iterations), 1)
+
+        find_contact(res, FakeHunter([
+            {"first_name": "Ana", "last_name": "Ruiz", "position": "Chief Executive Officer", "value": "ana@x", "confidence": 99},
+            {"first_name": "Raj", "last_name": "Iyer", "position": "Head of Security", "value": "raj@x", "confidence": 80},
+        ]), EMAP)
+        self.assertEqual(res.contact["email"], "raj@x")     # tier 1 beats CEO
+        self.assertEqual(res.other_emails[0], "security@ledgerly.test")   # security inbox ranked first
+
+    def test_without_hunter_falls_back_to_website_email(self):
+        res = process_company(self.company("fitco"), self.fetcher, self.ex, EMAP)
+        find_contact(res, None, EMAP)
+        self.assertEqual(res.contact["email"], "security@ledgerly.test")
+        self.assertEqual(res.contact["source"], "website")
+
+    def test_thin_site_hits_limit_and_is_flagged(self):
+        res = process_company(self.company("thinco"), self.fetcher, self.ex, EMAP)
+        self.assertEqual(res.decision.status, "flag", res.decision.reason)
+        self.assertTrue(any("JavaScript" in n for n in res.notes))
+
+    def test_public_company_is_dropped(self):
+        res = process_company(self.company("consumerco"), self.fetcher, self.ex, EMAP)
+        self.assertEqual(res.decision.status, "drop")
+        self.assertIn("too large", res.decision.reason)
+
+    def test_db_and_report(self):
+        res = process_company(self.company("fitco"), self.fetcher, self.ex, EMAP)
+        find_contact(res, None, EMAP)
+        with tempfile.TemporaryDirectory() as d:
+            db = DB(Path(d) / "t.db")
+            run = db.start_run("test")
+            db.save_result(run, res)
+            self.assertTrue(db.seen_recently(domain=res.company.domain))
+            html, csv_path = write_daily_record([res], Path(d), "2026-12-17")
+            self.assertIn("security@ledgerly.test", csv_path.read_text())
+            self.assertIn("fit", html.read_text())
+
+
+class UnitTest(unittest.TestCase):
+    def test_invented_quote_is_rejected(self):
+        page = Page(url="u", kind="homepage", title="", text="We sell payroll software to businesses.")
+        raw = {"signals": {"compliance_gap": {"present": True, "quote": "We are pursuing SOC 2 this year", "url": "u"},
+                           "b2b_software": {"present": True, "quote": "payroll software to businesses", "url": "u"}}}
+        ev = verify(raw, [page], EMAP)
+        self.assertFalse(ev["signals"]["compliance_gap"]["present"])
+        self.assertTrue(ev["signals"]["b2b_software"]["present"])
+        self.assertIn("compliance_gap", ev["rejected"])
+
+    def test_headline_parsing(self):
+        got = heuristic_companies([
+            {"title": "Fintech startup Acme raises $20M Series B to automate payroll", "summary": "SaaS"},
+            {"title": "London-based Nimbus Labs lands $5M seed", "summary": ""},
+        ])
+        self.assertEqual((got[0]["name"], got[0]["funding_round"]), ("Acme", "series_b"))
+        self.assertEqual((got[1]["name"], got[1]["funding_round"]), ("Nimbus Labs", "seed"))
+
+    def test_poc_hierarchy_word_boundaries(self):
+        # "Director" contains "cto" but must not count as CTO
+        got = pick_poc([{"position": "Director of Marketing", "value": "a@x", "confidence": 90},
+                        {"position": "CTO", "value": "b@x", "confidence": 50}], EMAP["poc_hierarchy"])
+        self.assertEqual(got["email"], "b@x")
+
+    def test_emails_found_in_mailto_and_text(self):
+        p = parse_html('<a href="mailto:Sales@Acme.io?subject=hi">x</a> reach security@acme.io or logo@2x.png', "http://a", "homepage")
+        self.assertEqual(p.emails, ["sales@acme.io", "security@acme.io"])
+
+    def test_load_input_txt_and_csv(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "m.txt"
+            t.write_text("https://www.acme.com/about\nbeta.io\n# comment\n")
+            self.assertEqual([c.domain for c in load_input(str(t))], ["acme.com", "beta.io"])
+            c = Path(d) / "m.csv"
+            c.write_text("Name,Website,Funding Round\nAcme,acme.com,Series B\n")
+            got = load_input(str(c))[0]
+            self.assertEqual((got.name, got.domain, got.funding_round), ("Acme", "acme.com", "series_b"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TrialSendLockTest(unittest.TestCase):
+    def test_refuses_anyone_but_the_trial_inbox(self):
+        from scraper.config import Settings
+        from scraper.mailer import SendError, send_trial_email
+        s = Settings(gemini_api_key="", gemini_model="", hunter_api_key="", db_path=Path("x"), output_dir=Path("x"),
+                     user_agent="t", request_delay=0, sender_email="sender@example.com", smtp_password="secret",
+                     test_recipient="trial@example.com")
+        with self.assertRaisesRegex(SendError, "Blocked"):
+            send_trial_email(s, "real.lead@example.com", "hi", "Hi\n\nJane")
+        s.smtp_password = ""
+        from unittest import mock
+        from scraper import google as gg
+        with mock.patch.object(gg, "can_send", return_value=False), self.assertRaisesRegex(SendError, "password"):
+            send_trial_email(s, "trial@example.com", "hi", "Hi\n\nJane")
+
+
+class FeedbackLoopTest(unittest.TestCase):
+    def setUp(self):
+        import sqlite3
+        from scraper import feedback as fb
+        self.fb = fb
+        self.con = sqlite3.connect(":memory:")
+        self.con.row_factory = sqlite3.Row
+        self.con.executescript(fb.FEEDBACK_SCHEMA)
+        self.ctx = {"company": "Acme", "role": "CTO", "signals": ["trust_page"], "funding_round": "series_a"}
+        self.ai = "Hi Sam,\n\nI saw Acme has SOC 2.\n\nSprinto helps.\n\nOpen to a call?\n\n[Your name]\nGrowth Lead, Sprinto"
+
+    def rec(self, did, body, action="approved", reason=""):
+        d = {"id": did, "company_id": did, "ai_subject": "Hi", "ai_body": self.ai, "subject": "Hi", "body": body}
+        return self.fb.record(self.con, draft=d, ctx=self.ctx, action=action, reason=reason,
+                              api_key="", now="2026-12-20T10:00:00+05:30")
+
+    def test_scores(self):
+        # only her name added in the signature: counts as untouched
+        self.assertEqual(self.rec(1, self.ai.replace("[Your name]", "Shaily"))["disagreement"], 0)
+        r = self.rec(2, self.ai.replace("Sprinto helps.", "How long does audit prep take your team?"))
+        self.assertEqual(r["action"], "edited")
+        self.assertTrue(0 < r["disagreement"] < 100)
+        self.assertEqual(self.rec(3, self.ai, "rejected", "Ask too long")["disagreement"], 100)
+
+    def test_measure_waits_for_n_and_flags(self):
+        for i in range(4):
+            self.rec(i, self.ai, "rejected")
+        w = self.fb.weekly_scores(self.con, min_outputs=5, flag_above=30)[0]
+        self.assertIsNone(w["score"]); self.assertEqual(w["needed"], 1)
+        self.rec(9, self.ai)
+        w = self.fb.weekly_scores(self.con, min_outputs=5, flag_above=30)[0]
+        self.assertEqual(w["score"], 80); self.assertTrue(w["flag"])
+
+    def test_retrieve_prefers_same_role(self):
+        self.rec(1, self.ai, "rejected", "Pitch comes too early")
+        self.ctx = {"company": "Other", "role": "CEO / founder", "signals": [], "funding_round": None}
+        self.rec(2, self.ai, "rejected", "Wrong tone")
+        q = {"role": "CTO", "signals": ["trust_page"], "embedding": None,
+             "context": self.fb.context_text("New", "CTO", ["trust_page"], "series_a", "")}
+        got = self.fb.retrieve(self.con, q, k=1)
+        self.assertEqual(got[0]["reason"], "Pitch comes too early")
+
+    def test_rules_are_fixed(self):
+        from scraper.drafts import generate
+        s, b = generate("Acme", "Sam", {"trust_page": "SOC 2 Type II report"}, "series_a")
+        self.assertEqual(self.fb.check_rules(s, b, "Acme"), [])
+        bad = b.replace("Open to a quick 30-minute call next week?", "Sprinto will issue your SOC 2 certificate.")
+        self.assertIn("must end with one short question", self.fb.check_rules(s, bad, "Acme"))
+        self.assertIn("claims Sprinto issues certificates", self.fb.check_rules(s, bad, "Acme"))
+
+
+class SlotFinderTest(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        from scraper.config import load_evidence_map
+        self.rules = load_evidence_map()["booking"]
+        self.tz = ZoneInfo("Asia/Kolkata")
+        self.now = datetime(2026, 12, 21, 9, 0, tzinfo=self.tz)        # Monday 9am IST
+        self.dt = lambda d, h, m=0: datetime(2026, 12, d, h, m, tzinfo=self.tz)
+
+    def test_rules(self):
+        from scraper.slots import allowed
+        self.assertIsNone(allowed(self.dt(22, 15), self.rules, [], self.now))              # Tue 3pm
+        self.assertEqual(allowed(self.dt(26, 15), self.rules, [], self.now), "not a weekday")   # Sat
+        self.assertIn("outside", allowed(self.dt(22, 17, 45), self.rules, [], self.now))   # ends 6:15pm
+        self.assertIn("outside", allowed(self.dt(22, 9, 30), self.rules, [], self.now))
+        self.assertEqual(allowed(self.dt(21, 11), self.rules, [], self.now), "too soon")
+
+    def test_never_back_to_back(self):
+        from scraper.slots import allowed
+        busy = [(self.dt(22, 14), self.dt(22, 15))]
+        self.assertIsNotNone(allowed(self.dt(22, 15), self.rules, busy, self.now))       # right after
+        self.assertIsNotNone(allowed(self.dt(22, 13, 30), self.rules, busy, self.now))   # right before
+        self.assertIsNone(allowed(self.dt(22, 15, 30), self.rules, busy, self.now))
+
+    def test_find_in_customer_window(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from scraper.slots import find_slots
+        la = ZoneInfo("America/Los_Angeles")      # "Tuesday 1-4am PST" = Tue 2:30-5:30pm IST
+        w = [(datetime(2026, 12, 22, 1, 0, tzinfo=la), datetime(2026, 12, 22, 4, 0, tzinfo=la))]
+        got = find_slots(self.rules, [], self.now, windows=w)
+        self.assertTrue(got)
+        for s in got:
+            self.assertTrue(w[0][0] <= s and s + timedelta(minutes=30) <= w[0][1])
+        self.assertEqual(len(find_slots(self.rules, [], self.now)), 3)
+
+
+class AllowListGmailTest(unittest.TestCase):
+    def _s(self, **kw):
+        from scraper.config import Settings
+        return Settings(gemini_api_key="", gemini_model="", hunter_api_key="", db_path=Path("x"), output_dir=Path("x"),
+                        user_agent="t", request_delay=0, test_recipient="trial@example.com", **kw)
+
+    def test_gmail_sends_only_to_the_allow_list(self):
+        from unittest import mock
+        from scraper import google as gg
+        from scraper.mailer import SendError, send_trial_email
+        sent = []
+        fake = mock.Mock(); fake.send.side_effect = lambda to, *a, **k: sent.append(to) or "abc123"
+        s = self._s(allowed_recipients=("friend@example.org",))
+        with mock.patch.object(gg, "can_send", return_value=True), mock.patch.object(gg, "Google", return_value=fake):
+            self.assertEqual(send_trial_email(s, "Friend@Example.org", "hi", "Hi\n\nJane"), "gmail:abc123")
+            self.assertEqual(send_trial_email(s, "trial@example.com", "hi", "Hi\n\nJane"), "gmail:abc123")
+            with self.assertRaisesRegex(SendError, "allow list"):
+                send_trial_email(s, "real.lead@example.com", "hi", "Hi\n\nJane")
+        self.assertEqual(sent, ["Friend@Example.org", "trial@example.com"])
+
+    def test_empty_allow_list_blocks_everyone(self):
+        from scraper.mailer import SendError, send_trial_email
+        s = self._s(); s.test_recipient = ""
+        with self.assertRaisesRegex(SendError, "allow list"):
+            send_trial_email(s, "", "hi", "Hi\n\nJane")
+
+
+class GreetingTest(unittest.TestCase):
+    def test_first_name_from_email_and_greeting(self):
+        from scraper.drafts import first_name, first_name_from_email, set_greeting
+        self.assertEqual(first_name_from_email("rahul.sharma@x.com"), "Rahul")
+        self.assertEqual(first_name_from_email("amit99@example.com"), "Amit")
+        self.assertEqual(first_name_from_email("info@x.com"), "")          # shared inbox: "Hi there,"
+        self.assertEqual(first_name("Neha Verma", "nv@x.com"), "Neha")      # a real name wins over the address
+        self.assertEqual(set_greeting("Hi Thomas,\n\nBody", "Neha"), "Hi Neha,\n\nBody")
+        self.assertEqual(set_greeting("Hello,\n\nBody", ""), "Hi there,\n\nBody")
+        self.assertEqual(set_greeting("Thanks!\n\nBody", "Neha"), "Hi Neha,\n\nThanks!\n\nBody")
