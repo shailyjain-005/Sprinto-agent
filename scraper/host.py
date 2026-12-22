@@ -125,6 +125,10 @@ def password() -> str:
 
 
 def needs_login() -> bool:
+    """LOGIN=off opens the dashboard to anyone with the link, who can then read everything and send emails.
+    It has to be set on purpose: a missing password alone never opens the site."""
+    if os.environ.get("LOGIN", "").strip().lower() == "off":
+        return False
     return hosted() or bool(password())
 
 

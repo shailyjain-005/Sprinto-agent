@@ -65,6 +65,7 @@ replies are only sent automatically once there is a name to sign them with.
 4. In **Settings > Networking**, generate a domain and open it.
 
 - **Login:** the online dashboard is closed without the password (`APP_PASSWORD`, 12 characters or more).
+  Setting `LOGIN=off` removes the login. Anyone with the link can then read everything and send emails as you.
 - **First start:** the database is rebuilt from Supabase.
 - **One active copy:** while the online copy is active, a laptop copy rests, so customers never get two replies.
   To move back, stop the Railway service, then run `python -m scraper.host release` and `python -m scraper.cloud restore`.
@@ -114,7 +115,7 @@ More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](
 .venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
 .venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
 .venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
-.venv/bin/python -m unittest discover -s tests        # run the 32 offline tests
+.venv/bin/python -m unittest discover -s tests        # run the 33 offline tests
 ```
 
 To find leads every weekday at 8 AM, add this with `crontab -e`:

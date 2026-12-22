@@ -42,7 +42,7 @@ class HostTest(unittest.TestCase):
                   mock.patch.object(cloud, "connect", FakePg),
                   mock.patch.object(host.time, "sleep")):
             p.start(); self.addCleanup(p.stop)
-        for k in ("RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT_NAME", "APP_PASSWORD"):
+        for k in ("RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT_NAME", "APP_PASSWORD", "LOGIN"):
             os.environ.pop(k, None)
 
     def serve(self, **env):
@@ -106,6 +106,15 @@ class HostTest(unittest.TestCase):
         self.assertEqual(self.ask("GET", "/")[0], 503)
         self.assertEqual(self.ask("GET", "/api/leads")[0], 503)
         self.assertEqual(self.ask("POST", "/login", "password=")[0], 503)
+
+    def test_login_can_be_switched_off_on_purpose(self):
+        self.serve(**ONLINE, LOGIN="off")
+        self.assertIn(b"Outreach agent", self.ask("GET", "/")[1])
+        self.assertEqual(self.ask("GET", "/api/leads")[0], 200)
+        self.assertFalse(json.loads(self.ask("GET", "/api/agent")[1])["status"]["login"])
+        for value in ("", "on", "no"):                            # anything else keeps it closed
+            os.environ["LOGIN"] = value
+            self.assertEqual(self.ask("GET", "/api/leads")[0], 401, value)
 
     def test_laptop_needs_no_login(self):
         self.serve()
