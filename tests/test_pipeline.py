@@ -6,6 +6,7 @@ import functools
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -54,9 +55,9 @@ class PipelineTest(unittest.TestCase):
         for srv, _ in cls.servers.values():
             srv.shutdown()
 
-    def company(self, name):
+    def company(self, name, funding="series_b"):
         host = self.servers[name][1]
-        return Company(domain=host, url=f"http://{host}/")
+        return Company(domain=host, url=f"http://{host}/", funding_round=funding)
 
     def test_fit_company_loops_to_trust_page_and_finds_poc(self):
         res = process_company(self.company("fitco"), self.fetcher, self.ex, EMAP)
@@ -74,6 +75,18 @@ class PipelineTest(unittest.TestCase):
         ]), EMAP)
         self.assertEqual(res.contact["email"], "raj@x")     # tier 1 beats CEO
         self.assertEqual(res.other_emails[0], "security@ledgerly.test")   # security inbox ranked first
+
+    def test_unknown_funding_is_looked_up_once_or_flagged(self):
+        asked = []
+        def news(found):
+            return lambda name, f: asked.append(name) or found
+        go = lambda look: process_company(self.company("fitco", None), self.fetcher, self.ex, EMAP, look)
+        res = go(None)
+        self.assertEqual(res.decision.status, "flag"); self.assertIn("funding stage not confirmed", res.decision.reason)
+        self.assertEqual(go(news(None)).decision.status, "flag"); self.assertEqual(len(asked), 1)
+        res = go(news({"round": "series_a", "title": "Ledgerly raises $9M Series A", "link": "https://news.example/a"}))
+        self.assertEqual((res.decision.status, res.company.source_url), ("fit", "https://news.example/a"))
+        self.assertEqual(go(news({"round": "series_d_plus", "title": "t", "link": "l"})).decision.status, "drop")
 
     def test_without_hunter_falls_back_to_website_email(self):
         res = process_company(self.company("fitco"), self.fetcher, self.ex, EMAP)
@@ -105,6 +118,31 @@ class PipelineTest(unittest.TestCase):
 
 
 class UnitTest(unittest.TestCase):
+    def test_round_comes_from_the_newest_headline_about_this_company(self):
+        from scraper.sources import round_from_news
+        def item(title, day): return f"<item><title>{title} - Pub</title><link>https://n.example/{day}</link><pubDate>Mon, {day} Dec 2025 10:00:00 GMT</pubDate></item>"
+        def look(name, *items):
+            r = mock.Mock(content=f"<rss><channel>{''.join(items)}</channel></rss>".encode())
+            return round_from_news(name, mock.Mock(get=mock.Mock(return_value=r)))
+        got = look("Acme", item("Acme raises $5M Series A", "01"), item("Acme lands $30M Series B", "15"))
+        self.assertEqual((got["round"], got["link"]), ("series_b", "https://n.example/15"))
+        for other in ("Acme Robotics-X raises $5M in debt", "Investor Acme backs Zeta, which raises Series B", "Acme.ai raises $9M Series A", "SuperAcme raises $9M Series A", "Acme Robotics raises $9M Series A"):
+            self.assertIsNone(look("Acme", item(other, "02")), other)
+
+    def test_certificate_and_size_need_proof(self):
+        text = "We are hosted on AWS. We are a team of 60 people. Trusted by 900 companies. We are ISO 27001 certified."
+        page = Page("u", "homepage", "Acme", text)
+        def read(**raw): return verify({"disqualifiers": {}, "signals": {}} | raw, [page], EMAP)
+        cert = lambda q: read(disqualifiers={"already_certified": {"present": True, "quote": q}})["disqualifiers"]["already_certified"]["present"]
+        self.assertTrue(cert("We are ISO 27001 certified")); self.assertFalse(cert("We are hosted on AWS")); self.assertFalse(cert("We are SOC 2 certified"))
+        ex = Extractor("", "none", EMAP, enabled=False)
+        self.assertIn("is SOC 2 certified", ex._evidence_prompt(Company("a.example"), [Page("u", "trust", "T", "word " * 3000 + "Acme is SOC 2 certified.")]))   # far down the page
+        self.assertEqual(read(funding_stage="seed", funding_quote="We are a team of 60 people")["funding_stage"], "unknown")      # names no round
+        big = lambda q: verify({"signals": {}, "disqualifiers": {"too_large": {"present": True, "quote": q}}}, [Page("u", "homepage", "A", q)], EMAP)["disqualifiers"]["too_large"]["present"]
+        self.assertFalse(big("Acme raises $100M at a $1.35B valuation")); self.assertTrue(big("Acme has 4,000 employees worldwide"))
+        self.assertEqual(read(employee_count=60, employee_quote="We are a team of 60 people")["employees"], 60)
+        self.assertIsNone(read(employee_count=70, employee_quote="We are a team of 60 people")["employees"])
+
     def test_invented_quote_is_rejected(self):
         page = Page(url="u", kind="homepage", title="", text="We sell payroll software to businesses.")
         raw = {"signals": {"compliance_gap": {"present": True, "quote": "We are pursuing SOC 2 this year", "url": "u"},

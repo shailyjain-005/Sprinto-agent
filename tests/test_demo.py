@@ -45,6 +45,13 @@ class DemoTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM conversations").fetchone()[0], 2)
         self.assertEqual(self.con.execute("SELECT status, subject FROM drafts").fetchone()[:], ("approved", "Easier audits"))
 
+    def test_a_company_that_said_no_is_not_emailed_again(self):
+        cid = self.send()["conversation"]
+        self.con.execute("UPDATE conversations SET status='closed' WHERE id=?", (cid,))
+        self.assertIn("said no", self.send(again=True)["error"]); self.assertEqual(len(self.out), 1)
+        ag.delete_conversation(self.con, cid)                                      # a practice run, deleted: allowed again
+        self.assertTrue(self.send(again=True)["ok"])
+
     def test_send_refuses(self):
         self.assertIn("name", self.send(body="Hi\n[Your name]")["error"])
         self.assertIn("empty", self.send(subject=" ")["error"])

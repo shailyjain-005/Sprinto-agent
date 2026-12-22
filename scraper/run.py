@@ -17,7 +17,7 @@ from .fetch import Fetcher
 from .loop import process_company
 from .models import Decision, Result
 from .report import write_daily_record
-from .sources import load_input, shortlist_from_news
+from .sources import load_input, round_from_news, shortlist_from_news
 
 log = logging.getLogger("scraper")
 
@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     for i, c in enumerate(companies, 1):
         log.info("── [%d/%d] %s", i, len(companies), c.domain)
         try:
-            res = process_company(c, fetcher, extractor, emap)
+            res = process_company(c, fetcher, extractor, emap, round_from_news)
         except Exception as e:  # one bad site must not stop the run
             log.exception("   crashed on %s", c.domain)
             res = Result(company=c, decision=Decision("flag", 0, f"Scraper error: {e.__class__.__name__}: {e}"))

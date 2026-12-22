@@ -193,6 +193,12 @@ class Google:
                  datetime.fromisoformat(b["end"].replace("Z", "+00:00")))
                 for b in r["calendars"]["primary"].get("busy", [])]
 
+    def cancel(self, event_id: str) -> None:
+        """Remove a call this agent booked (it was moved to another time). Google tells the customer."""
+        r = self.http.delete(f"{CAL}/calendars/primary/events/{event_id}", params={"sendUpdates": "all"}, timeout=30)
+        if r.status_code >= 400 and r.status_code not in (404, 410):       # already gone is fine
+            raise GoogleError(f"Google said {r.status_code}: {r.text[:200]}")
+
     def book(self, start: datetime, end: datetime, summary: str, description: str, attendee: str) -> dict:
         ev = self._post(f"{CAL}/calendars/primary/events", {
             "summary": summary, "description": description,

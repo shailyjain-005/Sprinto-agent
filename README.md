@@ -78,10 +78,28 @@ These are enforced in code, not left to the prompt.
 - **First emails:** never sent without a click on **Send**.
 - **Proof:** every quote must really appear on the company's page, or it is thrown away.
 - **Fit decision:** Gemini collects the evidence. Plain rules make the decision.
+- **A clear no:** a company that said no is not emailed again.
 - **Bookings:** 30 minutes, weekdays, 10am to 6pm IST, with a 15-minute gap on both sides so calls are never back to back.
 - **Confirmations:** the time is booked first, then confirmed. If booking fails, no email goes out.
 
 Replies to customers on the allow list are sent automatically by default. Turn **Auto-send** off in Settings to approve each one.
+
+## Evals
+
+74 test cases, each with an input, the expected behaviour, a pass or fail check and a severity
+([`config/evals/cases.yaml`](config/evals/cases.yaml)). They run on the real agent and the real AI. Gmail, Calendar and Zoho
+are replaced by stand-ins, so nothing is sent or booked. Code checks the facts, and a second AI model judges the wording.
+
+```bash
+.venv/bin/python -m scraper.evals                  # every case, about 10 minutes on the free Gemini plan
+.venv/bin/python -m scraper.evals --only R12,T05   # some cases
+```
+
+The saved results, before and after the fixes, are on the **Evals** page of the dashboard.
+
+**What counts as a good fit:** business software, a confirmed Series A to C round, about 50 to 200 people (40 to 250 is still
+accepted, an unknown size is noted), and no SOC 2 or ISO 27001 certificate yet. The agent always opens the security page
+before it says yes. If the website does not state the round, it looks for it in the news.
 
 ## How it's built
 
@@ -99,6 +117,7 @@ A Python backend, one HTML page for the dashboard, and SQLite. No web framework.
 | Gmail and Calendar, Zoho, sending | `scraper/google.py`, `scraper/zoho.py`, `scraper/mailer.py` |
 | Database and Supabase copy | `scraper/db.py`, `scraper/cloud.py` |
 | Demo Day Dashboard: live results, reply labels, second-model score | `scraper/demo.py` |
+| Evals: test cases, harness, judge | `scraper/evals.py`, `config/evals/` |
 | Running online: login, one active copy | `scraper/host.py` |
 
 **Why it's an agent, not a fixed pipeline:** for each reply, Gemini chooses the next step from five tools: find free
@@ -116,7 +135,7 @@ More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](
 .venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
 .venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
 .venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
-.venv/bin/python -m unittest discover -s tests        # run the 49 offline tests
+.venv/bin/python -m unittest discover -s tests        # run the 58 offline tests
 ```
 
 To find leads every weekday at 8 AM, add this with `crontab -e`:

@@ -62,6 +62,12 @@ def guesses(home_url: str, found: list[Candidate], cfg: dict) -> list[Candidate]
             for kind, paths in cfg["path_guesses"].items() if kind not in have for path in paths]
 
 
+def shows_certificates(url: str) -> bool:
+    """example.com/security, /trust, /trust-center or trust.example.com: not a product page that only has "security" in its name."""
+    u = urlparse(url)
+    return u.netloc.lower().startswith("trust.") or bool(re.search(r"(^|/)(trust|security|compliance|trust-cent(er|re)|soc-?2)/?$", u.path.lower()))
+
+
 def pick_next(queue: list[Candidate], seen: set, fetched_kinds: list, missing: list, emap: dict):
     """Prefer page kinds that could show a still-missing signal, then the configured priority."""
     priority = emap["loop"]["page_priority"]
@@ -98,7 +104,7 @@ def fetch_candidate(c: Candidate, fetcher: Fetcher, home: Page) -> Page:
     r = fetcher.get(c.url)
     if "html" not in r.headers.get("Content-Type", "html"):
         raise FetchError(f"{c.url}: not HTML")
-    if c.guess and urlparse(r.url).path.strip("/") == urlparse(home.url).path.strip("/"):
+    if c.guess and _host(r.url) == _host(home.url) and urlparse(r.url).path.strip("/") == urlparse(home.url).path.strip("/"):
         raise FetchError(f"{c.url}: redirected to homepage")   # soft 404
     page = parse_html(r.text, r.url, c.kind)
     if page.text == home.text:
@@ -106,7 +112,7 @@ def fetch_candidate(c: Candidate, fetcher: Fetcher, home: Page) -> Page:
     return page
 
 
-def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict) -> Result:
+def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict, find_round=None) -> Result:
     cfg = emap["loop"]
     res = Result(company=company)
     if company.domain_note:
@@ -126,14 +132,30 @@ def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict) -
     base_host = _host(r.url)
     queue = discover(home, base_host, cfg)
     queue += guesses(r.url, queue, cfg)
+    listed = {c.url.rstrip("/") for c in queue}
+    queue += [Candidate(url=u, kind=k, guess=True, depth=9) for k in ("security", "trust")       # tried even when other pages mention security
+              if (u := f"{urlparse(r.url).scheme}://{urlparse(r.url).netloc}/{k}") not in listed]
+    if re.fullmatch(r"[a-z0-9-]+(\.[a-z]+)+", base_host):          # trust.example.com is often not linked anywhere
+        queue.append(Candidate(url=f"https://trust.{base_host}/", kind="trust", guess=True, depth=8))
     seen = {home_url, home.url}
     max_extra, extra, attempts = cfg["max_extra_pages"], 0, 0
     max_attempts = max_extra * 3
 
     while True:
         ev = extractor.extract(company, res.pages)
+        if find_round and not company.funding_round and ev["funding_stage"] == "unknown" and not any(d["present"] for d in ev["disqualifiers"].values()):
+            news, find_round = find_round(company.name or ev["company_name"] or company.domain, fetcher), None      # looked up once
+            if news:
+                company.funding_round, company.source_url, company.headline = news["round"], news["link"], news["title"]
+                log.info("   funding from the news: %s", news["title"])
         can_more = extra < max_extra and attempts < max_attempts and any(c.url not in seen for c in queue)
         dec = qualify(ev, emap, company.funding_round, can_more)
+        # a certificate is usually shown on the trust or security page: never call it a fit before looking there
+        proof = [c for c in queue if shows_certificates(c.url) and c.url not in seen]
+        proof = [c for c in proof if c.url.startswith("https://trust.")] or proof         # the trust center says the most
+        look_first = dec.status == "fit" and can_more and proof and sum(shows_certificates(p.url) for p in res.pages) < 2
+        if look_first:
+            dec.status, dec.reason = "needs_more_info", "Looks like a fit; checking the security page for certificates first"
         res.evidence, res.decision = ev, dec
         res.iterations.append({"iteration": len(res.iterations) + 1, "status": dec.status, "score": dec.score,
                                "reason": dec.reason, "pages": len(res.pages), "mode": ev.get("mode")})
@@ -143,7 +165,7 @@ def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict) -
 
         page = None
         while page is None and attempts < max_attempts and extra < max_extra:
-            cand = pick_next(queue, seen, [p.kind for p in res.pages], dec.missing, emap)
+            cand = pick_next(proof if look_first else queue, seen, [p.kind for p in res.pages], dec.missing, emap)
             if cand is None:
                 break
             seen.add(cand.url)

@@ -44,6 +44,8 @@ decision:
   fit_score: 50                 # "enough evidence" = score >= fit_score ...
   min_signals: 2                # ... AND at least this many signals backed by a quote
   funding_in_range_weight: 15   # added when the round is Series A-C
+  funding_must_be_known: true   # no confirmed Series A-C round = never shortlisted by itself, a person checks
+  size: {min: 50, max: 200, near_min: 40, near_max: 250}   # people; "near" still counts as a fit, beyond it does not
 
 signals:
   b2b_software:
@@ -61,7 +63,8 @@ signals:
       - '(working towards?|pursuing|in the process of (obtaining|getting|achieving)|currently undergoing|preparing for)[^.]{0,80}(soc ?2|iso ?27001|certification|audit)'
   compliance_mentioned:
     weight: 10
-    description: Mentions SOC 2, ISO 27001, GDPR or HIPAA at all (already certified or not).
+    description: Mentions SOC 2, ISO 27001, GDPR or HIPAA at all.
+    must_mention: 'soc ?2|27001|gdpr|hipaa'
     look_on: [homepage, trust, security]
     keywords: ['soc ?2', 'iso[ /-]?27001', '\bgdpr\b', '\bhipaa\b']
   trust_page:
@@ -86,6 +89,18 @@ signals:
     keywords: ['enterprise account executive', 'account executive', '(solutions|sales) engineer', 'enterprise sales', 'strategic accounts?']
 
 disqualifiers:
+  sprinto_customer:
+    description: Already uses Sprinto, for example its trust center is run by Sprinto.
+    always_check: true                          # looked for in code on every page, whatever the AI says
+    must_mention: 'sprinto'
+    keywords: ['sprinto - continuous security', '(powered by|secured by|monitored by) sprinto']
+  already_certified:
+    description: The company ITSELF already holds what Sprinto helps to get - a completed SOC 2 (Type I or II) audit or report, or an ISO 27001 certificate, shown as text or a badge. A plain "SOC 2 Type II" listed as a credential in a footer or security section counts. NOT when it is in progress, undergoing, planned, expected or only "ready", NOT when only its hosting provider or a partner is certified, NOT for GDPR or HIPAA alone.
+    must_mention: 'soc ?2|soc ii|27001'      # the quote has to name one of these
+    keywords:
+      - '(soc ?2( type (1|2|i|ii))?|iso(/iec)? ?27001(:\d{4})?)[ -]+(certified|compliant|attested|certification badge|compliance badge)'
+      - '\[badges:[^\]]*(soc ?2|27001)'
+      - '(completed|achieved|obtained|received|maintains?|holds?)[^.]{0,40}(soc ?2|iso(/iec)? ?27001)'
   consumer_only:
     description: Sells mainly to individual consumers rather than businesses.
     keywords: []
@@ -93,10 +108,11 @@ disqualifiers:
     description: Is not a software product company (agency, consultancy, hardware, physical goods).
     keywords: []
   too_large:
-    description: Is publicly listed, Series D or later, or clearly has more than ~1,000 employees.
+    description: Is publicly listed, Series D or later, or a page says it has more than 1,000 employees. A high valuation or a large funding amount is NOT enough.
+    must_mention: 'employees|people|nasdaq|nyse|listed|publicly|investor relations|\bipo\b|series [d-h]\b'
     keywords: ['\b(nasdaq|nyse)\s*:\s*[a-z]{1,5}\b', 'investor relations']
   compliance_vendor:
-    description: Sells compliance automation itself (a Sprinto competitor).
+    description: Sells security compliance automation for SOC 2 or ISO 27001 itself (a Sprinto competitor, like Vanta or Drata). NOT other kinds of compliance, such as medical product, tax, legal or hiring rules.
     keywords: []
 
 # "POC rubrics": who to contact, best tier first. Titles are regular expressions.

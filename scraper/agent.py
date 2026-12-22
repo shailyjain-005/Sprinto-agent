@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -33,6 +35,8 @@ log = logging.getLogger("scraper.agent")
 IST = ZoneInfo("Asia/Kolkata")
 GEN_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 MAX_TURNS = 6
+BACKUP_MODEL = os.environ.get("AGENT_BACKUP_MODEL", "gemini-3.1-flash-lite")      # answers when the main model is busy or over its limit
+PAUSE = 1.0              # seconds before a failed tool is tried again
 
 AGENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
@@ -53,9 +57,12 @@ CREATE TABLE IF NOT EXISTS processed_messages (gmail_id TEXT PRIMARY KEY, conv_i
 TOOLS = [{"functionDeclarations": [
     {"name": "find_free_slots",
      "description": "Find free meeting times in the Growth Lead's Google Calendar that follow the booking rules. "
-                    "Pass the times the customer asked for as windows (ISO 8601 with UTC offset). "
-                    "Leave windows empty to get the next free options.",
+                    "The customer named one time ('Thursday 3 PM', 'tomorrow at 4'): pass it as exact_time. "
+                    "They named a day or a range ('Thursday afternoon'): pass windows. Neither: leave both empty "
+                    "to get the next free options. Write every time as the customer's own local time, without Z or an "
+                    "offset, and give customer_timezone; the code converts it.",
      "parameters": {"type": "object", "properties": {
+         "exact_time": {"type": "string", "description": "Local time in customer_timezone, e.g. 2026-12-24T15:00"},
          "windows": {"type": "array", "items": {"type": "object", "properties": {
              "start": {"type": "string"}, "end": {"type": "string"}}, "required": ["start", "end"]}},
          "customer_timezone": {"type": "string", "description": "IANA zone, e.g. America/New_York. Asia/Kolkata if unknown."}}}},
@@ -199,19 +206,32 @@ def check_inbox(con, s: Settings) -> dict:
             event(con, c["id"], "reply_in", m["text"] or "(empty reply)", {"from": m["from"], "date": m["date"]})
             con.commit()
             new += 1
-            run_agent(con, s, con.execute("SELECT * FROM conversations WHERE id=?", (c["id"],)).fetchone(),
-                      m["text"])
+            _answer(con, s, c["id"], m["text"])
     # answers that did not work the first time
     for c in con.execute("SELECT * FROM conversations WHERE status='retrying' AND retry_at <= ?",
                          (_now().isoformat(),)).fetchall():
-        run_agent(con, s, c, c["retry_text"] or "")
+        _answer(con, s, c["id"], c["retry_text"] or "")
     # 8·b: follow-ups that are due
     for c in con.execute("SELECT * FROM conversations WHERE status='follow_up' AND follow_up_at <= ?",
                          (_now().isoformat(),)).fetchall():
         event(con, c["id"], "note", "Follow-up is due: no new reply.")
-        run_agent(con, s, c, "(No reply from the customer since our last email. Write a short, friendly follow-up.)")
+        _answer(con, s, c["id"], "(No reply from the customer since our last email. Write a short, friendly follow-up.)")
     con.commit()
     return {"new_replies": new}
+
+
+def _answer(con, s: Settings, conv_id: int, text: str) -> str:
+    """Answer one customer. If it crashes, this one is tried again later and the other customers are still answered."""
+    c = con.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
+    try:
+        return run_agent(con, s, c, text)
+    except Exception as e:
+        log.exception("answering conversation %s failed", conv_id)
+        now = con.execute("SELECT status FROM conversations WHERE id=?", (conv_id,)).fetchone()[0]
+        if now != c["status"] and now in ("booked", "closed", "follow_up", "waiting_reply"):       # already answered: do not answer twice
+            event(con, conv_id, "error", f"The customer was answered, but a later step failed ({e.__class__.__name__}).")
+            return "done"
+        return _try_later(con, c, text, f"something broke: {e.__class__.__name__}")
 
 
 def delete_conversation(con, conv_id: int) -> dict:
@@ -278,7 +298,9 @@ SPRINTO FACTS (from sprinto.com; the only things you may say about Sprinto):
 {load_facts()}
 
 HOW TO DECIDE:
-- Wants a call and names a day/time -> find_free_slots with those windows -> draft_reply.
+- Names one time for a call -> find_free_slots with exact_time. Free: draft_reply with book_slot. Not free: say it does not
+  work and offer the other times.
+- Wants a call and names a day or a range -> find_free_slots with those windows -> draft_reply offering 2-3 times.
 - Picks one of the times already offered (listed below) -> book_meeting with that exact time.
 - Wants a call, no time -> find_free_slots with no windows -> draft_reply offering 2-3 times.
 - Any question (product, comparison, price, timeline, security, legal), or an objection with a question in it ->
@@ -286,9 +308,15 @@ HOW TO DECIDE:
   fit best, then offer a call with 2 times. Never close a lead that asked a question.
 - The facts do not answer it -> say plainly that you do not have that detail to hand and it can be covered on the
   call, answer whatever part you can, and offer 2 times. Do not guess.
+- Asks for customer names, references or an industry -> say you do not have names to share by email and it can be covered on
+  the call. Never say which kinds of companies or industries use Sprinto, except what the facts say.
 - Several questions in one email -> address every one. Name the part you do not have the detail for; never skip it silently.
-- Price quotes, discounts, contract terms -> say these are worked out on the call. Never say yes or no to a discount or
+- Price quotes, discounts, refunds, contract terms -> say these are worked out on the call, and do not explain or hint at them. Never say yes or no to a discount or
   a contract term, and never say whether discounts exist.
+- Not the right person, or points to a colleague -> draft_reply: thank them, then ask if they could introduce you to that
+  colleague or share their email. Offer no times: this person will not join a call.
+- Already has a booked call and just confirms or says thanks -> draft_reply with one short, friendly line. Offer no times.
+- Has a booked call and wants another time -> find_free_slots for the new time -> draft_reply with book_slot. The code moves the call.
 - Unclear or empty message -> draft_reply with one short, friendly question about what they need.
 - Unhappy customer -> draft_reply: apologise once, briefly, and answer or fix what they raised.
 - When you offer times, use the first ones from find_free_slots (they already mix morning and afternoon). A line inviting
@@ -319,16 +347,27 @@ def _example(r: dict) -> str:
     return f"- [{r['role']}] AI wrote:\n{fb._indent(fb.strip_signature(r['ai_body']))}\n  She changed it to:\n{fb._indent(fb.strip_signature(r['final_body']))}"
 
 
+def _portable(content: dict) -> dict:
+    """One model cannot read another model's private thinking marks: replace them with Google's documented placeholder."""
+    return content | {"parts": [p | {"thoughtSignature": "skip_thought_signature_validator"} if "functionCall" in p else
+                                {k: v for k, v in p.items() if k != "thoughtSignature"} for p in content.get("parts", [])]}
+
+
 def gemini(s: Settings, system: str, contents: list) -> dict:
-    import time
+    model = s.gemini_model
     for attempt in range(4):
-        r = requests.post(GEN_URL.format(model=s.gemini_model), timeout=90,
+        r = requests.post(GEN_URL.format(model=model), timeout=90,
                           headers={"x-goog-api-key": s.gemini_api_key, "Content-Type": "application/json"},
                           json={"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                                 "tools": TOOLS, "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
                                 "generationConfig": {"temperature": 0.2}})
         if r.status_code in (429, 500, 503) and attempt < 3:
-            time.sleep(3 * (attempt + 1))      # busy model: wait and try again
+            if BACKUP_MODEL and model != BACKUP_MODEL:
+                model = BACKUP_MODEL           # it has its own limit, so the customer does not have to wait
+                log.info("The AI model is busy (%s), using %s", r.status_code, model)
+                contents = [_portable(c) for c in contents]
+            else:
+                time.sleep(3 * (attempt + 1))  # busy model: wait and try again
             continue
         break
     if r.status_code >= 400:
@@ -398,8 +437,33 @@ def _try_later(con, c, reply_text: str, why: str) -> str:
 
 # ── tools (code checks every call) ──────────────────────────────────────────
 def _busy(rules) -> list:
-    now = _now()
-    return Google().busy(now, now + timedelta(days=rules["look_ahead_days"] + 1))
+    now, error = _now(), None
+    for attempt in range(2):                       # a timeout is often gone a second later
+        try:
+            return Google().busy(now, now + timedelta(days=rules["look_ahead_days"] + 1))
+        except Exception as e:
+            error = e
+            if _no_permission(e):
+                break
+            if attempt == 0:
+                time.sleep(PAUSE)
+    raise error if isinstance(error, GoogleError) else GoogleError(f"the calendar did not answer ({error.__class__.__name__})")
+
+
+def _no_permission(e: Exception) -> bool:
+    """Trying again cannot help: the sign-in expired or the permission was taken away."""
+    return bool(re.search(r"Google said 40[13]|sign-in expired|not connected", str(e)))
+
+
+def _local(ts: str, tz: str) -> datetime:
+    """The customer's local time. The AI sometimes adds a wrong 'Z' to it, so only the time zone it names counts."""
+    d = datetime.fromisoformat(ts.strip().replace("Z", "").removesuffix("+00:00"))
+    if d.tzinfo:
+        return d
+    try:
+        return d.replace(tzinfo=ZoneInfo(tz or "Asia/Kolkata"))
+    except Exception:
+        return d.replace(tzinfo=IST)
 
 
 def _tool_find(con, c, args, state, rules) -> dict:
@@ -408,10 +472,22 @@ def _tool_find(con, c, args, state, rules) -> dict:
     except GoogleError as e:
         event(con, c["id"], "error", f"Calendar check failed: {e}")
         return {"error": str(e)}
-    windows = []
+    windows, tz = [], args.get("customer_timezone") or ""
+    try:
+        exact = _local(args["exact_time"], tz) if args.get("exact_time") else None
+    except ValueError:
+        exact = None
+    if exact and exact < _now() + timedelta(days=60) and allowed(exact, rules, busy, _now()) is None:
+        state["found"].append(exact.isoformat())
+        event(con, c["id"], "tool", f"Checked Google Calendar: {label(exact, tz)} is free", {"slots": [label(exact, tz)]})
+        return {"asked_time_is_free": True, "start": exact.isoformat(), "label": label(exact, tz),
+                "next_step": "They already chose this time: call draft_reply with book_slot set to this start. Do not offer other times."}
+    if exact:
+        windows.append((exact, exact + timedelta(minutes=rules["meeting_minutes"])))
     for w in args.get("windows") or []:
         try:
-            windows.append((_parse(w["start"]), _parse(w["end"])))
+            start, end = _local(w["start"], tz), _local(w["end"], tz)
+            windows.append((start, max(end, start + timedelta(minutes=rules["meeting_minutes"]))))     # "at 4" = the call that starts at 4
         except Exception:
             pass
     slots = find_slots(rules, busy, _now(), windows=windows or None)
@@ -460,7 +536,7 @@ def _final(con, c, name, args, state, s: Settings, rules) -> dict:
         signer = get_setting(con, "signer_name").strip()
         auto = auto_send_on(con) and bool(signer)
         if auto:
-            body = re.sub(r"\[your name\]", _nice_name(signer), body, flags=re.I)
+            body = re.sub(r"(\bthe )?\[your name\]", _nice_name(signer), body, flags=re.I)
         cur = con.execute("""INSERT INTO reply_drafts(conv_id, intent, subject, body, ai_body, offered, book_slot,
                          in_reply_to, created_at) VALUES (?,?,?,?,?,?,?,?,?)""",
                     (cid, intent, subject, body, body, json.dumps(offered),
@@ -485,6 +561,16 @@ def _final(con, c, name, args, state, s: Settings, rules) -> dict:
         if not any(_same(slot, o) for o in offered):
             return {"error": "That time was not offered in an approved reply. Use find_free_slots and draft_reply with book_slot."}
         res = book(con, s, c, _parse(slot), rules, how="automatically (customer picked an approved time)")
+        if res.get("stop"):          # trying again cannot help: keep the confirmation ready, tell her, send nothing
+            signer = get_setting(con, "signer_name").strip()
+            body = confirmation_body(c, _parse(slot), rules["meeting_minutes"], signer)
+            con.execute("""INSERT INTO reply_drafts(conv_id, intent, subject, body, ai_body, offered, book_slot, in_reply_to, created_at)
+                           VALUES (?,?,?,?,?,?,?,?,?)""", (cid, "confirm", c["subject"] if c["subject"].lower().startswith("re:") else f"Re: {c['subject']}",
+                                                           body, body, "[]", slot, c["last_message_id"] or "", _now().isoformat()))
+            con.execute("UPDATE conversations SET status='waiting_you', updated_at=? WHERE id=?", (_now().isoformat(), cid))
+            event(con, cid, "error", "Not booked: Google Calendar refused, and trying again will not help. Reconnect Google, "
+                                     "then press Send reply to book it. Nothing was sent to the customer.")
+            return {"done": True, "tool": name}
         if not res.get("ok"):
             return {"error": res["error"]}
         _send_confirmation(con, s, con.execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone(),
@@ -657,10 +743,14 @@ def reply_rule_problems(body: str, limit: int = 80) -> list[str]:
 # ── step 13-14: book + update Zoho CRM ───────────────────────────────────────
 def book(con, s: Settings, c, start: datetime, rules: dict, how: str) -> dict:
     end = start + timedelta(minutes=rules["meeting_minutes"])
+    old = json.loads(c["meeting"]) if c["meeting"] else {}          # already has a call: this moves it
     try:
         busy = _busy(rules)
     except GoogleError as e:
-        return {"error": f"Calendar check failed: {e}"}
+        return {"error": f"Calendar check failed: {e}", "stop": _no_permission(e)}
+    if old.get("start"):
+        o0 = _parse(old["start"])
+        busy = [b for b in busy if (b[0], b[1]) != (o0, o0 + timedelta(minutes=rules["meeting_minutes"]))]
     why = allowed(start, rules, busy, _now())        # re-check right before booking
     if why:
         event(con, c["id"], "error", f"Could not book {label(start)}: {why}")
@@ -669,27 +759,37 @@ def book(con, s: Settings, c, start: datetime, rules: dict, how: str) -> dict:
         ev = Google().book(start, end, f"Sprinto <> {c['company']}: 30-min intro",
                            f"Intro call with {c['customer_name'] or c['customer_email']} ({c['company']}).\nBooked by the Sprinto assistant.",
                            c["customer_email"])
-    except GoogleError as e:
-        return {"error": str(e)}
+    except Exception as e:
+        return {"error": str(e) or e.__class__.__name__, "stop": _no_permission(e)}
+    if old.get("event_id"):
+        try:
+            Google().cancel(old["event_id"])
+            event(con, c["id"], "tool", f"Cancelled the earlier call ({label(_parse(old['start']))}), because it moved")
+        except Exception as e:
+            event(con, c["id"], "error", f"The call moved, but the old one is still in your calendar: please delete {label(_parse(old['start']))}. ({str(e)[:80]})")
     con.execute("UPDATE conversations SET status='booked', booked_at=?, meeting=?, updated_at=? WHERE id=?",
                 (start.isoformat(), json.dumps(ev | {"start": start.isoformat()}), _now().isoformat(), c["id"]))
     event(con, c["id"], "booked", f"Meeting booked {how}: {label(start)}", ev | {"body": f"Meeting booked for {label(start)}"})
-    _crm(c, lambda h, hid: (h.set_status(hid, "meeting_booked"),
+    known = _crm(c, lambda h, hid: (h.set_status(hid, "meeting_booked"),
                             h.log_meeting(hid, start, end, f"Sprinto <> {c['company']}: 30-min intro", ev.get("meet", "")),
                                 h.log_note(hid, f"Meeting booked: {label(start)}. Meet: {ev.get('meet', '')}")))
+    if not known:
+        event(con, c["id"], "error", f"The call is booked, but Zoho CRM could not be updated. Please set {c['company']} to \"meeting booked\" there.")
     con.commit()
     return {"ok": True, "event": ev}
 
 
-def _crm(c, fn) -> None:
-    """Best effort: the agent keeps working if Zoho CRM is not connected."""
+def _crm(c, fn) -> bool:
+    """Best effort: the agent keeps working if Zoho CRM is not connected. False = it was not updated."""
     try:
         h = Zoho()
         cid = c["hubspot_contact_id"] if "hubspot_contact_id" in c.keys() and c["hubspot_contact_id"] else \
             h.ensure_contact(c["customer_email"], company=c["company"])["id"]
         fn(h, cid)
+        return True
     except (ZohoError, Exception) as e:   # never block a reply on the CRM
         log.warning("Zoho CRM step skipped: %s", e)
+        return False
 
 
 # ── step 11-12: the Growth Lead approves, edits or rejects a reply ──────────
@@ -716,9 +816,16 @@ def send_reply(con, s: Settings, draft_id: int, subject: str, body: str, by: str
         body = with_meet_link(body, (booked.get("event") or {}).get("meet", ""))
         con.execute("UPDATE reply_drafts SET body=? WHERE id=?", (body, draft_id))
     try:      # locked to the allow list inside send_trial_email
-        sent_id = send_trial_email(s, c["customer_email"], subject, body,
-                                   {"In-Reply-To": d["in_reply_to"], "References": d["in_reply_to"]},
-                                   thread_id=c["thread_id"] or "") or ""
+        for attempt in range(2):
+            try:
+                sent_id = send_trial_email(s, c["customer_email"], subject, body,
+                                           {"In-Reply-To": d["in_reply_to"], "References": d["in_reply_to"]},
+                                           thread_id=c["thread_id"] or "") or ""
+                break
+            except SendError as e:            # Gmail refused it because it was busy, so it did not go out: try once more
+                if attempt or not re.search(r"Google said (429|503)", str(e)):
+                    raise
+                time.sleep(PAUSE)
     except SendError as e:
         return {"error": str(e)}
     if sent_id.startswith("gmail:"):   # our own reply sits in the same Gmail: never treat it as the customer's
@@ -730,7 +837,8 @@ def send_reply(con, s: Settings, draft_id: int, subject: str, body: str, by: str
                 (json.dumps(offered), _now().isoformat(), c["id"]))
     if d["intent"] == "goodbye":
         con.execute("UPDATE conversations SET status='closed', updated_at=? WHERE id=?", (_now().isoformat(), c["id"]))
-    if d["intent"] == "confirm" or booked:   # the meeting is booked: nothing more to wait for
+    upcoming = json.loads(c["meeting"]).get("start") if c["meeting"] else None
+    if d["intent"] == "confirm" or booked or (d["intent"] != "goodbye" and upcoming and _parse(upcoming) > _now()):   # the meeting is booked: nothing more to wait for
         con.execute("UPDATE conversations SET status='booked', updated_at=? WHERE id=?", (_now().isoformat(), c["id"]))
     if by == "agent":
         event(con, c["id"], "reply_sent", {"goodbye": "The agent sent a thank-you note automatically",

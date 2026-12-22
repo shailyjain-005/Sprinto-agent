@@ -34,7 +34,7 @@ from .fetch import Fetcher
 from .loop import process_company
 from .models import Company, Decision, Result, domain_of
 from .report import write_daily_record
-from .sources import shortlist_from_news
+from .sources import round_from_news, shortlist_from_news
 
 PORT = int(os.environ.get("PORT") or 8765)      # Railway chooses the port
 STATE = {"running": False, "stage": "idle", "log": [], "results": [], "total": 0, "current": "", "mode": ""}
@@ -83,7 +83,7 @@ def run_job(sites: list[str], use_news: bool, limit: int, use_ai: bool) -> None:
             STATE["current"], STATE["stage"] = c.domain, "loop"
             logging.getLogger("scraper").info("── %s", c.domain)
             try:
-                res = process_company(c, fetcher, extractor, emap)
+                res = process_company(c, fetcher, extractor, emap, round_from_news)
             except Exception as e:
                 res = Result(company=c, decision=Decision("flag", 0, f"Scraper error: {e}"))
             if res.decision.status == "fit":
@@ -667,6 +667,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"status": agent_status(), "conversations": load_conversations()})
         if self.path.startswith("/api/demo"):
             return self._send(200, demo_page())
+        if self.path.startswith("/api/evals"):
+            from .evals import page as evals_page
+            return self._send(200, evals_page())
         if self.path.startswith("/api/feedback"):
             return self._send(200, feedback_summary())
         if self.path.startswith("/api/drafts"):

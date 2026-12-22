@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 
@@ -19,8 +20,12 @@ log = logging.getLogger("scraper.ai")
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 STAGES = {"pre_seed", "seed", "series_a", "series_b", "series_c", "series_d_plus", "public", "unknown"}
+BACKUP_MODEL = os.environ.get("AGENT_BACKUP_MODEL", "gemini-3.1-flash-lite")      # when the main model is busy or over its limit
 PAGE_CHARS = 7000
 TOTAL_CHARS = 30000
+
+
+CERT_RX = re.compile(r"soc ?2|iso(/iec)? ?27001", re.I)
 
 
 class Extractor:
@@ -40,14 +45,25 @@ class Extractor:
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
         }
+        model = self.model
         for attempt in range(3):
-            r = requests.post(
-                GEMINI_URL.format(model=self.model),
-                headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                json=body, timeout=90,
-            )
+            try:
+                r = requests.post(
+                    GEMINI_URL.format(model=model),
+                    headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
+                    json=body, timeout=45,
+                )
+            except requests.RequestException:          # the connection dropped: wait a moment and ask again
+                if attempt == 2:
+                    raise
+                time.sleep(4)
+                continue
             if r.status_code in (429, 500, 503) and attempt < 2:
-                time.sleep(5 * (attempt + 1))
+                if BACKUP_MODEL and model != BACKUP_MODEL:
+                    model = BACKUP_MODEL
+                    time.sleep(1)
+                else:
+                    time.sleep(5 * (attempt + 1))
                 continue
             r.raise_for_status()
             text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
@@ -76,6 +92,8 @@ class Extractor:
         for p in pages:
             t = p.text[: min(PAGE_CHARS, budget)]
             budget -= len(t)
+            # a long page is cut, but never the part that names a certificate
+            t += "".join(f" ... {_snippet(p.text, m)}" for m in list(CERT_RX.finditer(p.text, len(t)))[:4])
             chunks.append(f"=== URL: {p.url} (page kind: {p.kind}) ===\n{t}")
             if budget <= 0:
                 break
@@ -88,6 +106,8 @@ Rules:
 - present=true only if a page clearly says it. Missing information means present=false.
 - For each present=true, copy an exact quote of 5 to 40 words from the page text, verbatim, and the URL of
   that page. Quotes are checked automatically; a quote that is not on the page is thrown away.
+- employee_count is how many people work at the company, only if a page states it (never the number of customers or users).
+  Quote the sentence. Use null when it is not stated.
 - funding_stage is one of: {", ".join(sorted(STAGES))}. Use unknown unless a page states it, and quote it.
 
 Signals (evidence the company is a good fit):
@@ -98,6 +118,7 @@ Disqualifiers (evidence the company is not a fit):
 
 Return JSON in exactly this shape, with one entry per signal and disqualifier name above:
 {{"company_name": "", "one_liner": "what they sell, max 20 words", "funding_stage": "unknown", "funding_quote": "",
+ "employee_count": null, "employee_quote": "",
  "signals": {{"<name>": {{"present": false, "quote": "", "url": ""}}}},
  "disqualifiers": {{"<name>": {{"present": false, "quote": "", "url": ""}}}}}}
 
@@ -172,6 +193,11 @@ def heuristic_extract(pages: list[Page], emap: dict) -> dict:
             res["funding_stage"] = f"series_{letter}" if letter in "abc" else "series_d_plus"
             res["funding_quote"] = _snippet(p.text, m)
             break
+    for p in pages:
+        m = re.search(r"\b(?:team of|we are|we're)\s+(?:over |about |around )?(\d[\d,]*)\s+(?:people|employees|strong)|\b(\d[\d,]*)\+? employees", p.text, re.I)
+        if m:
+            res["employee_count"], res["employee_quote"] = int((m.group(1) or m.group(2)).replace(",", "")), _snippet(p.text, m)
+            break
     return res
 
 
@@ -182,6 +208,8 @@ SOFTWARE_RX = re.compile(r"\b(saas|b2b|software|platform|enterprise|api|devops|c
 
 
 def round_from_text(text: str) -> str:
+    if re.search(r"\bpre-?\s?series\s+a\b", text, re.I):       # "pre-Series A" comes before Series A
+        return "seed"
     m = ROUND_RX.search(text)
     if not m:
         return "unknown"
@@ -239,19 +267,34 @@ def find_quote(quote: str, pages: list[Page], prefer_url: str = "") -> str | Non
 
 def verify(raw: dict, pages: list[Page], emap: dict) -> dict:
     out = {"company_name": str(raw.get("company_name") or ""), "one_liner": str(raw.get("one_liner") or ""),
-           "funding_stage": "unknown", "funding_quote": "", "signals": {}, "disqualifiers": {}, "rejected": []}
+           "funding_stage": "unknown", "funding_quote": "", "employees": None, "employee_quote": "",
+           "signals": {}, "disqualifiers": {}, "rejected": []}
     for group in ("signals", "disqualifiers"):
-        given = raw.get(group) or {}
+        given = dict(raw.get(group) or {})
+        for name, spec in emap[group].items():
+            hit = next(((p, m) for p in pages for kw in spec.get("keywords") or [] if (m := re.search(kw, p.text, re.I))), None) if spec.get("always_check") else None
+            if hit:
+                given[name] = {"present": True, "quote": _snippet(hit[0].text, hit[1]), "url": hit[0].url}
         for name in emap[group]:
             item = given.get(name) or {}
             if item.get("present"):
                 url = find_quote(str(item.get("quote") or ""), pages, str(item.get("url") or ""))
-                if url:
+                need = emap[group][name].get("must_mention")
+                if url and (not need or re.search(need, str(item.get("quote")), re.I)):
                     out[group][name] = {"present": True, "quote": str(item["quote"]).strip()[:300], "url": url}
                     continue
                 out["rejected"].append(name)
             out[group][name] = {"present": False, "quote": "", "url": ""}
     stage = re.sub(r"[\s-]+", "_", str(raw.get("funding_stage") or "unknown").lower())
-    if stage in STAGES and stage != "unknown" and find_quote(str(raw.get("funding_quote") or ""), pages):
+    said = str(raw.get("funding_quote") or "")
+    names_it = round_from_text(said) == stage or (stage == "public" and re.search(r"nasdaq|nyse|listed|public|ipo", said, re.I))   # "$10M raised" names no round
+    if stage in STAGES and stage != "unknown" and names_it and find_quote(said, pages):
         out["funding_stage"], out["funding_quote"] = stage, str(raw["funding_quote"]).strip()[:300]
+    quote = str(raw.get("employee_quote") or "")
+    try:
+        n = int(raw.get("employee_count") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if n > 0 and str(n) in quote.replace(",", "") and find_quote(quote, pages):      # the number has to be in the quote
+        out["employees"], out["employee_quote"] = n, quote.strip()[:300]
     return out

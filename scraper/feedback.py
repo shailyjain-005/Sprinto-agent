@@ -21,9 +21,13 @@ import json
 import logging
 import math
 import re
+import time
+import os
 from datetime import datetime
 
 import requests
+
+BACKUP_MODEL = os.environ.get("AGENT_BACKUP_MODEL", "gemini-3.1-flash-lite")
 
 from .drafts import generate as template_draft
 
@@ -261,10 +265,14 @@ def ai_draft(*, api_key: str, model: str, company: str, first_name: str, evidenc
     last_broken: list[str] = []
     for _ in range(2):
         try:
-            r = requests.post(GEN_URL.format(model=model), timeout=90,
-                              headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                              json={"contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}})
+            for use in (model, BACKUP_MODEL or model, model):      # busy or over its limit: the spare model, then once more
+                r = requests.post(GEN_URL.format(model=use), timeout=90,
+                                  headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                                  json={"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3}})
+                if r.status_code not in (429, 500, 503):
+                    break
+                time.sleep(1)
             r.raise_for_status()
             out = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
             subject, body = str(out["subject"]).strip(), str(out["body"]).strip()

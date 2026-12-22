@@ -427,6 +427,10 @@
   .dlog{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 14px;font-size:13px} .dlog>*{padding:8px 0;border-bottom:1px solid var(--line2)}
   .dlog>:nth-child(odd){color:var(--muted);font-variant-numeric:tabular-nums}
   .dchart{position:relative} .dchart svg{width:100%;height:auto;display:block} .dchart text{font-size:11px;fill:var(--muted)}
+  .echips{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px} .echips button{border:1px solid var(--line);background:#fff;border-radius:99px;padding:5px 12px;font-size:12.5px} .echips button.on{background:var(--brand-soft);border-color:var(--brand);font-weight:600}
+  .ecase{border:1px solid var(--line);border-radius:10px;margin-bottom:7px;font-size:13px} .ecase summary{display:flex;gap:10px;align-items:center;padding:9px 12px;cursor:pointer;list-style:none} .ecase summary::-webkit-details-marker{display:none}
+  .ecase summary:hover{background:var(--bg);border-radius:10px} .ecase .et{flex:1;min-width:0;overflow-wrap:anywhere} .ecase .eb{padding:2px 14px 13px;overflow-wrap:anywhere} .ecase .eg{white-space:pre-wrap;background:var(--bg);border-radius:9px;padding:9px 11px}
+  .esec{padding:9px 0;border-bottom:1px solid var(--line2);font-size:13px} .esec:last-child{border-bottom:0} .esec .eh{display:flex;justify-content:space-between;gap:10px;margin-bottom:6px} .ebar{height:7px;border-radius:9px;background:var(--line2);overflow:hidden} .ebar i{display:block;height:100%;background:var(--brand);border-radius:9px}
   .dtip{position:absolute;pointer-events:none;background:#14141b;color:#fff;font-size:12px;border-radius:8px;padding:7px 10px;width:max-content;max-width:210px;transform:translate(-50%,-100%);line-height:1.4}
   @media (max-width:1100px){ .s3,.s4,.s5,.s8{grid-column:span 12} }
   @media (max-width:820px){ .dkpi{grid-template-columns:1fr 1fr} .dsteps{grid-template-columns:1fr} .demo .dscrollx{overflow-x:auto} .demo .dscrollx .dtab{min-width:760px} .view.wide{padding-left:16px;padding-right:16px} }
@@ -446,6 +450,7 @@
     <div class="navsep"></div>
     <button class="nav" data-v="settings"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/></svg>Settings</button>
     <button class="nav" data-v="demo"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 21l4-5 4 5M8 12v-2M12 12V8M16 12V9"/></svg>Demo Day Dashboard</button>
+    <button class="nav" data-v="evals"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4H6a2 2 0 00-2 2v13a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-3"/><rect x="9" y="2.5" width="6" height="4" rx="1"/><path d="M8.5 14l2.5 2.5 4.5-5"/></svg>Evals</button>
     <div class="sysbox" id="sysbox" title="Open settings"></div>
   </aside>
   <button class="navopen" id="navOpen" title="Show menu" aria-label="Show menu"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M13 10l2 2-2 2"/></svg></button>
@@ -606,6 +611,16 @@
         <div class="card s4"><h2><span class="num1">8</span>Disagreement score</h2><div id="dscore"></div></div>
       </div>
     </section>
+
+    <!-- EVALS -->
+    <section class="view wide demo" data-view="evals" hidden>
+      <div class="vhead"><div><h1>Evals: how well does the agent work?</h1><p id="ehead" style="max-width:none"></p></div></div>
+      <div class="dgrid">
+        <div class="card s12"><h2>Score</h2><div class="dkpi" id="ekpi"></div><div class="small muted" style="margin-top:10px"><b>Critical</b> must never fail. <b>High</b> lowers the pass rate. <b>Low</b> is only noted.</div></div>
+        <div class="card s4"><h2>By topic</h2><div id="esec"></div></div>
+        <div class="card s8"><h2>Every test case</h2><div class="echips" id="echips"></div><div id="erows"></div></div>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -669,10 +684,12 @@ function why(l) {
   if (l.status === "drop") {
     const bad = l.evidence.find(e => e.bad);
     const BAD = {too_large: "Too big: a public or late-stage company.", consumer_only: "Sells to consumers, not businesses.",
-                 not_software: "Not a software company.", compliance_vendor: "Sells compliance software itself (a competitor)."};
+                 not_software: "Not a software company.", compliance_vendor: "Sells compliance software itself (a competitor).",
+                 sprinto_customer: "Already a Sprinto customer.", already_certified: "Already has SOC 2 or ISO 27001, so it does not need Sprinto for that."};
     if (bad) return BAD[bad.key] || bad.key.replace(/_/g, " ");
     return /funding stage/.test(l.reason || "") ? "Wrong funding stage (not Series A–C)." : (l.reason || "").replace(/^Not a fit:\s*/, "");
   }
+  if (/funding stage not confirmed/.test(l.reason || "")) return "Series A–C is not confirmed. Please check the funding round.";
   return l.pages.length <= 1 ? "Its website shows too little text to judge." : "Not enough proof on the website.";
 }
 function trust(l) {
@@ -1366,8 +1383,8 @@ function renderDemo() {
     d.companies.map(x => {
       const w = x.signals.filter(k => PLAIN[k]).map(k => PLAIN[k]).slice(0, 3).join(", ");
       const f = x.funding && x.funding !== "unknown" ? x.funding.replace(/_/g, " ").replace(/^s/, "S").replace(/ (.)$/, (m, a) => " " + a.toUpperCase()) + ". " : "";
-      const src = x.links.map(u => { const v = new URL(u); return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(v.pathname.split("/").filter(Boolean).pop()?.replace(/[-_]+/g, " ") || "website")}</a>`; }).join(", ");
-      return `<tr><td><b>${esc(x.name)}</b></td><td>${esc(f)}${w ? "It " + esc(w) + ". " : ""}${src}</td><td>${esc(x.contact || "Not found")}</td><td>${esc(x.title || "–")}</td>
+      const src = x.links.map(u => { const v = new URL(u); return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(v.pathname.split("/").filter(Boolean).pop()?.replace(/[-_]+/g, " ") || "website")}</a>`; }).concat(x.news ? [`<a href="${esc(x.news)}" target="_blank" rel="noopener">funding news</a>`] : []).join(", ");
+      return `<tr><td><b>${esc(x.name)}</b></td><td>${esc(f)}${x.size ? esc(x.size) + ". " : ""}${w ? "It " + esc(w) + ". " : ""}${src}</td><td>${esc(x.contact || "Not found")}</td><td>${esc(x.title || "–")}</td>
         <td>${esc(x.email || "Not found").replace("@", "<wbr>@")}${x.email ? `<br><span class="pill p-warn" style="margin-top:4px" title="The agent never emails this address">Demo only</span>` : ""}</td></tr>`;
     }).join("") + "</tbody></table>" : `<div class="empty"><b>No good fits yet</b>Find leads first on the Leads page.</div>`);
   dput("dkpi", [[c.sent, "Emails sent"], [c.replies, "Replies received"], [c.meetings, "Meetings booked"],
@@ -1450,9 +1467,36 @@ function renderScore(sc) {
 document.querySelector('.nav[data-v="demo"]').addEventListener("click", loadDemo);
 setInterval(loadDemo, 3000);
 
+/* ── EVALS ───────────────────────────────────────────── */
+let ev = null, eFilter = "all";
+const SEV = {critical: ["Critical", "p-bad"], high: ["High", "p-warn"], low: ["Low", "p-grey"]};
+async function loadEvals() {
+  if (document.querySelector('.view[data-view="evals"]').hidden) return;
+  try { const r = await fetch("/api/evals"); if (!r.ok) throw 0; ev = await r.json(); renderEvals(); }
+  catch { $("ehead").textContent = "The results could not be loaded. Open this page again in a moment."; }
+}
+function renderEvals() {
+  const now = ev.after || ev.before, was = ev.after ? ev.before : null;
+  if (!now) { $("ehead").textContent = "No results yet."; return; }
+  $("ehead").innerHTML = `${ev.rows.length} test cases run on the real agent (${esc(ev.model)}) with a stand-in inbox, calendar and CRM. Code checks the facts, a second AI (${esc(ev.judge)}) judges the wording. Last run ${esc(new Date(ev.at).toLocaleString("en-GB", {...IST, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}))} IST.`;
+  const tile = (n, b, t) => `<div><b>${n.passed} of ${n.total}</b>${t}${b ? `<br>Before the fixes: ${b.passed} of ${b.total}` : ""}</div>`;
+  $("ekpi").innerHTML = tile(now.all, was?.all, "All cases passed") + ["critical", "high", "low"].map(k => tile(now.severity[k], was?.severity[k], SEV[k][0] + " cases passed")).join("");
+  $("esec").innerHTML = Object.entries(ev.sections).map(([k, t]) => { const n = now.sections[k], b = was?.sections[k];
+    return `<div class="esec"><div class="eh"><b>${esc(t)}</b><span>${n.passed} of ${n.total}</span></div><div class="ebar"><i style="width:${n.total ? 100 * n.passed / n.total : 0}%"></i></div>${b ? `<div class="small muted" style="margin-top:4px">Before: ${b.passed} of ${b.total}</div>` : ""}</div>`; }).join("");
+  const F = {all: ["All", () => true], open: ["Not passing", r => r.result !== "pass"], fixed: ["Fixed", r => r.was === "fail" && r.result === "pass"], critical: ["Critical", r => r.severity === "critical"]};
+  for (const [k, t] of Object.entries(ev.sections)) F[k] = [t, r => r.section === k];
+  $("echips").innerHTML = Object.entries(F).map(([k, [t, f]]) => `<button data-f="${k}" class="${k === eFilter ? "on" : ""}">${esc(t)} ${ev.rows.filter(f).length}</button>`).join("");
+  const R = {pass: ["Pass", "p-ok"], fail: ["Fail", "p-bad"], not_run: ["Not run", "p-grey"]};
+  $("erows").innerHTML = ev.rows.filter(F[eFilter][1]).map(r => `<details class="ecase"><summary><span class="pill ${R[r.result][1]}">${R[r.result][0]}</span><span class="et"><b>${esc(r.id)}</b> ${esc(r.input)}</span>${r.was === "fail" && r.result === "pass" ? `<span class="pill p-blue">Fixed</span>` : ""}<span class="pill ${SEV[r.severity][1]}">${SEV[r.severity][0]}</span></summary>
+    <div class="eb"><div class="dlab">Expected behaviour</div>${esc(r.expect)}<div class="dlab">Checks</div>${r.checks.map(c => `<div>${c.ok ? "✓" : "✗"} ${esc(c.what)} <span class="muted">(${c.by === "judge" ? "AI judge" : "code"})</span></div>`).join("")}<div class="dlab">What the agent did</div><div class="eg">${esc(r.got)}</div></div></details>`).join("") || `<div class="empty">No cases here.</div>`;
+}
+$("echips").onclick = e => { const b = e.target.closest("[data-f]"); if (b) { eFilter = b.dataset.f; renderEvals(); } };
+document.querySelector('.nav[data-v="evals"]').addEventListener("click", loadEvals);
+
 /* ── start ───────────────────────────────────────────── */
 showView(localStorage.getItem("view") || "home");
 loadDemo();
+loadEvals();
 loadLeads();
 loadAgent();
 setInterval(() => { if (!document.querySelector(".rd textarea:focus,.rd input:focus,.simtext:focus")) loadAgent(false); }, 5000);

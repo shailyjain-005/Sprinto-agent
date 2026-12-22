@@ -221,7 +221,9 @@ def dashboard(con, s: Settings, info: dict) -> dict:
                               AND status != 'deleted'""", (c["id"],)).fetchone()[0]
         companies.append({
             "name": name, "funding": c["funding_round"], "signals": [e["signal"] for e in ev],
+            "size": (re.search(r"\b\d+ people", c["reason"] or "") or [""])[0],
             "links": list(dict.fromkeys(e["url"] for e in ev if (e["url"] or "").startswith("https://")))[:3],
+            "news": c["source_url"] if (c["source_url"] or "").startswith("https://") else "",
             "contact": k["name"] if k else None, "title": k["title"] if k else None, "email": k["email"] if k else None,
             "sent_at": last,
             "draft": {"id": d["id"], "subject": demo_subject(name, d["subject"]),
@@ -258,6 +260,8 @@ def send(con, s: Settings, draft_id: int, subject: str, body: str, again: bool, 
         name = c["name"] or c["domain"]
         if not again and con.execute("SELECT 1 FROM conversations WHERE company_id=? AND draft_id IS NULL AND status != 'deleted'", (c["id"],)).fetchone():
             return {"error": f"The email for {name} was already sent."}
+        if con.execute("SELECT 1 FROM conversations WHERE company_id=? AND status='closed'", (c["id"],)).fetchone():
+            return {"error": f"{name} said no, so the agent does not email them again. (Practising? Delete that conversation first.)"}
         if name.lower() not in subject.lower():
             subject = demo_subject(name, subject)      # the company name tells the conversations apart
         try:

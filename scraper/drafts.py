@@ -39,8 +39,10 @@ def generate(company: str, first_name: str, evidence: dict[str, str], funding_ro
         opening += f"I saw on {co}'s website that you already have {_join(fw)} in place."
     elif "security_hiring" in evidence:
         opening += f"I saw that {co} is hiring for security."
-    else:
+    elif "enterprise_motion" in evidence or "enterprise_sales_hiring" in evidence:
         opening += f"I came across {co} and saw that you sell to larger companies."
+    else:                       # nothing more is known, so claim nothing more
+        opening += f"I came across {co} while reading about growing software companies."
     if "enterprise_sales_hiring" in evidence:
         opening += " You're also growing your enterprise sales team."
     elif "enterprise_motion" in evidence and (gap or fw):

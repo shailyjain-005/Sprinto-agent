@@ -29,6 +29,8 @@ def send_trial_email(s: Settings, to: str, subject: str, body: str, headers: dic
             return "gmail:" + gg.Google().send(to.strip(), subject, body, s.sender_name, headers, thread_id)
         except gg.GoogleError as e:
             raise SendError(f"Gmail could not send it: {e}") from None
+        except Exception as e:      # connection lost half-way: it may have gone out, so this is never sent again by itself
+            raise SendError(f"Gmail did not answer ({e.__class__.__name__}). Check your Sent folder before sending it again.") from None
     if s.resend_api_key:
         return _send_resend(s, to, subject, body, headers)
     if not s.sender_email:

@@ -99,6 +99,27 @@ def resolve_domain(name: str, guess: str, fetcher: Fetcher, hunter) -> tuple[str
 
 
 
+def round_from_news(name: str, fetcher: Fetcher) -> dict | None:
+    """The newest funding round a news headline gives for this company: {round, title, link}. None = nothing found.
+    Most company websites do not state their round, so this is where it is confirmed."""
+    from .ai import round_from_text
+    if len(slug(name)) < 3:
+        return None
+    url = f"https://news.google.com/rss/search?q={quote_plus(chr(34) + name + chr(34) + ' raises series funding')}&hl=en-US&gl=US&ceid=US:en"
+    try:
+        items = parse_rss(fetcher.get(url, check_robots=False, accept="application/rss+xml, application/xml, text/xml").content, url)
+    except (FetchError, ET.ParseError) as e:
+        log.info("  funding news for %s not available: %s", name, e)
+        return None
+    # the company has to be the one raising: "<Name> raises/lands/... Series B", not an investor or a neighbour in the list
+    rx = re.compile(rf"(^|[^\w.-]){re.escape(name)}(,[^.;]{{1,60}},|\s\([^)]*\))?\s+(raises|raised|lands|secures|closes|bags|nabs|gets|snags|announces)\b", re.I)
+    hits = [i for i in items if i["published"] and rx.search(i["title"]) and round_from_text(i["title"]) != "unknown"]
+    if not hits:
+        return None
+    best = max(hits, key=lambda i: i["published"])
+    return {"round": round_from_text(best["title"]), "title": best["title"], "link": best["link"]}
+
+
 def shortlist_from_news(emap: dict, fetcher: Fetcher, extractor, hunter, db, limit: int) -> list[Company]:
     s1 = emap["stage1"]
     log.info("Stage 1: reading funding news")
