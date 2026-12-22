@@ -11,10 +11,9 @@ Built for the case study *The Monday List* (Masters' Union, PGP AIAS).
 ## What it does
 
 ```text
-Find companies → Check fit → Find the person → Draft email → She reviews → Read replies → Book the call
-                                                    ↑             │
-                                                    └─── Learn ───┘
-                                                  from her edits and rejections
+Find leads → Check fit → Find contact → Draft → Review → Reply → Book call
+                                          ↑        │
+                                          └ Learn ─┘
 ```
 
 | Step | What happens |
