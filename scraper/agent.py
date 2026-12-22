@@ -289,6 +289,8 @@ HOW TO DECIDE:
   a contract term, and never say whether discounts exist.
 - Unclear or empty message -> draft_reply with one short, friendly question about what they need.
 - Unhappy customer -> draft_reply: apologise once, briefly, and answer or fix what they raised.
+- When you offer times, use the first ones from find_free_slots (they already mix morning and afternoon). A line inviting
+  the customer to suggest another time is added for you, so do not write one.
 - No free times or the calendar fails -> still draft_reply, and ask which day and time suits them.
 - "Not now", "next quarter", out of office -> schedule_follow_up (no email needed now).
 - Clearly not interested (no thanks, not a priority, already have a tool, stop emailing) -> close_lead.
@@ -450,6 +452,8 @@ def _final(con, c, name, args, state, s: Settings, rules) -> dict:
             problems += invented_claims(body, load_facts() + "\n" + history(con, cid))
         if problems:
             return {"error": "Fix these rules: " + "; ".join(problems)}
+        if intent != "confirm" and (offered or re.search(r"\bIST\b", body)):
+            body = invite_other_times(body, rules)
         subject = c["subject"] if c["subject"].lower().startswith("re:") else f"Re: {c['subject']}"
         signer = get_setting(con, "signer_name").strip()
         auto = auto_send_on(con) and bool(signer)
@@ -600,6 +604,17 @@ def _send_goodbye(con, s: Settings, c) -> None:
         event(con, cid, "decision", "Wrote a short thank-you note for you to send"
               + ("" if auto_send_on(con) else " (auto-send is off)"))
     con.commit()
+
+
+def invite_other_times(body: str, rules: dict) -> str:
+    """Add 'If none of these work, tell me a time that suits you' just above the sign-off."""
+    def clock(t): return datetime.strptime(t, "%H:%M").strftime("%-I:%M %p").replace(":00", "")
+    days = "weekdays" if rules["days"] == ["Mon", "Tue", "Wed", "Thu", "Fri"] else ", ".join(rules["days"])
+    line = f"If none of these work, just tell me a time that suits you, {days} {clock(rules['day_start'])} to {clock(rules['day_end'])} IST."
+    if line in body:
+        return body
+    m = re.search(r"\n\s*((best|thanks|thank you|regards|cheers|kind regards|best regards|warm regards),?\s*\n\s*)?[^\n]+\n\s*growth lead, sprinto\s*$", body, re.I)
+    return f"{body[:m.start()].rstrip()}\n\n{line}\n\n{body[m.start():].strip()}" if m else body
 
 
 _AMOUNT = re.compile(r"(\d[\d,.]*)(?:\s*(?:-|–|to)\s*(\d[\d,.]*))?\s*-?\s*(?:%|\+|percent|times|x\b|weeks?|months?|days?|hours?|years?|"

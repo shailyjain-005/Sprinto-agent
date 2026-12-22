@@ -141,6 +141,7 @@ booking:
   min_notice_hours: 4         # don't offer a slot starting sooner than this
   look_ahead_days: 14
   max_offer: 3                # slots offered in one reply
+  offer_times: ["10:00", "15:00", "12:00"]   # aim for these on the 1st, 2nd, 3rd day offered: a mix, not all mornings
   follow_up_after_days: 3
   reply_rules:              # fixed rules for replies (never learned)
     - Answer only what the customer asked, simply and directly. Do not pitch anything else.

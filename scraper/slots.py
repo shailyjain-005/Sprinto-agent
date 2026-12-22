@@ -39,7 +39,8 @@ def allowed(start: datetime, rules: dict, busy: list[tuple[datetime, datetime]],
 def find_slots(rules: dict, busy: list[tuple[datetime, datetime]], now: datetime,
                windows: list[tuple[datetime, datetime]] | None = None, limit: int | None = None) -> list[datetime]:
     """Free, rule-following starts on a 30-minute grid. `windows` = times the customer asked for
-    (any time zone); without windows, the next free options. Spread over different days first."""
+    (any time zone); without windows, the next free options: different days, and a mix of
+    morning and afternoon (rules["offer_times"]), so the customer has a real choice."""
     tz = ZoneInfo(rules["timezone"])
     limit = limit or rules["max_offer"]
     step = timedelta(minutes=30)
@@ -54,18 +55,25 @@ def find_slots(rules: dict, busy: list[tuple[datetime, datetime]], now: datetime
                 if allowed(t, rules, busy, now) is None:
                     cands.append(t)
             t += step
-    # pick: one per day first (earliest), then fill
-    picked, days_used = [], set()
+    # pick: one per day first, then fill
+    by_day: dict[date, list[datetime]] = {}
     for c in cands:
-        if c.date() not in days_used:
-            picked.append(c); days_used.add(c.date())
+        by_day.setdefault(c.date(), []).append(c)
+    aims = rules.get("offer_times") if windows is None else None      # the customer asked for a time: just the earliest that fits
+    picked: list[datetime] = []
+    for i, (day, free) in enumerate(by_day.items()):
         if len(picked) == limit:
             return sorted(picked)
+        if aims:
+            aim = datetime.combine(day, _t(aims[i % len(aims)]), tz)
+            picked.append(min(free, key=lambda t: (abs(t - aim), t)))
+        else:
+            picked.append(free[0])
     for c in cands:
+        if len(picked) >= limit:
+            break
         if c not in picked:
             picked.append(c)
-        if len(picked) == limit:
-            break
     return sorted(picked)
 
 

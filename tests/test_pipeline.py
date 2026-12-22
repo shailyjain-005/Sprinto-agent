@@ -355,6 +355,31 @@ class GreetingTest(unittest.TestCase):
         self.assertEqual(len(sent), 1); self.assertIn("300+", sent[0])
         self.assertEqual(status(), {"status": "waiting_reply", "tries": 0, "retry_at": None})
 
+    def test_offered_times_are_mixed(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from scraper.config import load_evidence_map
+        from scraper.slots import find_slots
+        rules, tz = load_evidence_map()["booking"], ZoneInfo("Asia/Kolkata")
+        at = lambda d, h, m=0: datetime(2026, 12, d, h, m, tzinfo=tz)
+        now = at(22, 18, 30)
+        self.assertEqual(find_slots(rules, [], now), [at(23, 10), at(24, 15), at(25, 12)])
+        got = find_slots(rules, [(at(24, 13), at(24, 18))], now)             # afternoon busy: the closest free time that day
+        self.assertEqual((got[0], got[1].date()), (at(23, 10), at(24, 1).date()))
+        self.assertLess(got[1] + timedelta(minutes=30), at(24, 13))
+        self.assertEqual(find_slots(rules, [], now, windows=[(at(23, 16), at(23, 17))])[0], at(23, 16))   # asked-for time as before
+        self.assertEqual(len(find_slots(rules, [(at(24, 0), at(31, 23)), (datetime(2026, 12, 31, tzinfo=tz), datetime(2027, 1, 20, tzinfo=tz))], now)), 3)
+
+    def test_invites_other_times(self):
+        from scraper.agent import invite_other_times
+        from scraper.config import load_evidence_map
+        rules = load_evidence_map()["booking"]
+        line = "If none of these work, just tell me a time that suits you, weekdays 10 AM to 6 PM IST."
+        for sign in ("Shaily\nGrowth Lead, Sprinto", "Best,\nShaily\nGrowth Lead, Sprinto", "Best,\n\nShaily\nGrowth Lead, Sprinto", "[Your name]\nGrowth Lead, Sprinto"):
+            got = invite_other_times("Hi Neha,\n\nWed 10 AM IST?\n\n" + sign, rules)
+            self.assertEqual(got, f"Hi Neha,\n\nWed 10 AM IST?\n\n{line}\n\n{sign}")
+            self.assertEqual(invite_other_times(got, rules), got)            # never twice
+
     def test_numbers_must_come_from_the_facts(self):
         from scraper.agent import invented_claims
         from scraper.config import load_facts
