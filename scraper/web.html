@@ -323,7 +323,8 @@
   #meetings{padding:4px 16px}
   #feed{padding:4px 16px}
   #meetings .mtg{padding:12px 0}
-  .hang{padding:0}
+  .hang{padding:0;align-items:stretch;grid-auto-rows:1fr}   /* every card as tall as the tallest one */
+  .hc{display:grid}
   .hc:nth-child(n){animation-delay:0s}   /* sway together, so the gaps stay equal */
   @media (min-width:1241px){
     .hc:nth-child(n){margin-top:58px}
@@ -1275,22 +1276,10 @@ document.querySelectorAll(".hc").forEach(hc => {
 function setNav(hidden) {
   document.querySelector(".app").classList.toggle("navhidden", hidden);
   localStorage.setItem("navHidden", hidden ? "1" : "");
-  setTimeout(evenCards, 50);
 }
 $("navClose").onclick = () => setNav(true);
 $("navOpen").onclick = () => setNav(false);
 if (localStorage.getItem("navHidden")) document.querySelector(".app").classList.add("navhidden");
-
-/* all four cards as tall as the tallest one, so the row stays even */
-function evenCards() {
-  const flips = [...document.querySelectorAll(".hc .flip")];
-  flips.forEach(f => f.style.minHeight = "");
-  const tallest = Math.max(...flips.map(f => f.getBoundingClientRect().height));
-  flips.forEach(f => f.style.minHeight = tallest + "px");
-}
-window.addEventListener("resize", () => { clearTimeout(window._ev); window._ev = setTimeout(evenCards, 120); });
-window.addEventListener("load", evenCards);
-document.fonts && document.fonts.ready.then(evenCards);
 
 /* ── start ───────────────────────────────────────────── */
 showView(localStorage.getItem("view") || "home");
