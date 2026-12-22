@@ -115,7 +115,7 @@ More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](
 .venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
 .venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
 .venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
-.venv/bin/python -m unittest discover -s tests        # run the 35 offline tests
+.venv/bin/python -m unittest discover -s tests        # run the 38 offline tests
 ```
 
 To find leads every weekday at 8 AM, add this with `crontab -e`:

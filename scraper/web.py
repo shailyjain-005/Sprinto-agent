@@ -145,7 +145,7 @@ def _db() -> sqlite3.Connection:
     con.executescript(fb.FEEDBACK_SCHEMA)
     cols = [r[1] for r in con.execute("PRAGMA table_info(drafts)")]
     for col, typ in (("sent_at", "TEXT"), ("ai_subject", "TEXT"), ("ai_body", "TEXT"), ("how", "TEXT"),
-                     ("version", "INTEGER DEFAULT 1"), ("reject_reason", "TEXT")):
+                     ("version", "INTEGER DEFAULT 1"), ("reject_reason", "TEXT"), ("thread_id", "TEXT")):
         if col not in cols:
             con.execute(f"ALTER TABLE drafts ADD COLUMN {col} {typ}")
     # drafts written before the feedback loop: their current text is the AI's version
@@ -555,7 +555,8 @@ def update_draft(action: str, body: dict) -> dict:
             con.execute("UPDATE conversations SET draft_id = -id WHERE draft_id=?", (did,))
         except sqlite3.OperationalError:
             pass   # no conversations table yet
-        con.execute("UPDATE drafts SET status='sent', sent_at=? WHERE id=?", (_now(), did))
+        con.execute("UPDATE drafts SET status='sent', sent_at=?, thread_id=? WHERE id=?",
+                    (_now(), gg.THREADS.get(sent_id.removeprefix("gmail:"), ""), did))
         res = capture(con, row, "approved")
         con.commit()
         con.close()

@@ -321,6 +321,80 @@ class GreetingTest(unittest.TestCase):
             con.close(); web._NAMES.clear()
         return sent[0], conv, goodbye
 
+    def test_reply_goes_to_the_right_conversation_and_thread(self):
+        import sqlite3
+        from unittest import mock
+        from scraper import agent as ag
+        def conv(i, thread, status="waiting_reply", hour=10):
+            con.execute("""INSERT INTO conversations(id, draft_id, company_id, company, customer_email, customer_name, subject,
+                             status, created_at, updated_at, thread_id) VALUES (?,?,0,'PostHog','neha@example.com','Neha',
+                             'Staying audit-ready',?,?,'',?)""", (i, i, status, f"2026-12-22T{hour}:00:00+05:30", thread))
+        def mail(i, thread, date="2026-12-22T15:00:00+05:30", who="neha@example.com"):
+            return {"gmail_id": i, "thread_id": thread, "from": who, "from_name": "Neha", "subject": "Re: Staying audit-ready",
+                    "message_id": f"<{i}>", "date": date, "text": "Not interested"}
+        con = sqlite3.connect(":memory:"); con.row_factory = sqlite3.Row
+        ag.ensure_schema(con)
+        conv(1, "t1", hour=10); conv(2, "t2", hour=12); conv(3, "t3", "deleted", hour=13)
+        rows = con.execute("SELECT * FROM conversations").fetchall()
+        def to(*a, **k):
+            c = ag.conversation_for(rows, mail(*a, **k)); return c and c["id"]
+        self.assertEqual(to("a", "t1"), 1)                                   # same thread, even if older
+        self.assertEqual(to("b", "t2"), 2)
+        self.assertIsNone(to("c", "t3"))                                     # deleted: stays deleted
+        self.assertEqual(to("d", "new"), 2)                                  # thread lost: the newest one
+        self.assertEqual(to("e", "new", date="2026-12-22T11:00:00+05:30"), 1)  # written before no. 2 began
+        self.assertIsNone(to("f", "t1", who="stranger@example.com"))
+        # the whole way: reply comes in, one thank-you goes out, in the same Gmail thread
+        con.execute("CREATE TABLE drafts(id INTEGER, company_id INTEGER, to_email TEXT, status TEXT, sent_at TEXT)")
+        ag.set_setting(con, "signer_name", "Shaily")
+        sent = []
+        def send(s, to_, subject, body, headers=None, thread_id=""):
+            sent.append((to_, headers["In-Reply-To"], thread_id)); return "gmail:out1"
+        def decide(con_, s, c, text):
+            ag._send_goodbye(con_, s, c)
+        google = mock.Mock(); google.find_replies.return_value = [mail("m9", "t2")]
+        with mock.patch.object(ag, "Google", return_value=google), mock.patch.object(ag, "run_agent", decide), \
+             mock.patch.object(ag, "_crm"), mock.patch("scraper.mailer.send_trial_email", send):
+            self.assertEqual(ag.check_inbox(con, None)["new_replies"], 1)
+            self.assertEqual(ag.check_inbox(con, None)["new_replies"], 0)    # never answered twice
+        self.assertEqual(sent, [("neha@example.com", "<m9>", "t2")])
+        self.assertEqual([r[0] for r in con.execute("SELECT status FROM conversations ORDER BY id")], ["waiting_reply", "closed", "deleted"])
+
+    def test_unsent_drafts_are_not_replies(self):
+        import base64
+        from scraper import google as gg
+        def msg(i, text, labels):
+            head = {"From": "Neha <neha@example.com>", "Subject": "Re: Draft test", "Date": "Tue, 22 Dec 2026 18:39:00 +0530", "Message-ID": f"<{i}>"}
+            return {"id": i, "threadId": "t1", "labelIds": labels, "payload": {"mimeType": "text/plain",
+                    "headers": [{"name": k, "value": v} for k, v in head.items()],
+                    "body": {"data": base64.urlsafe_b64encode(text.encode()).decode()}}}
+        box = {"d1": msg("d1", "We are already us", ["DRAFT"]), "d2": msg("d2", "We are already using a", ["DRAFT"]),
+               "s1": msg("s1", "We are already using a tool.", ["SENT", "INBOX"])}
+        queries = []
+        def get(url, **p):
+            if url.endswith("/messages"):
+                queries.append(p.get("q", ""))
+                return {"messages": [{"id": i} for i in box]}        # even if Gmail's search lists the drafts
+            return box[url.rsplit("/", 1)[1]]
+        g = gg.Google.__new__(gg.Google); g._recent = None; g._get = get
+        self.assertEqual([(m["gmail_id"], m["text"]) for m in g.find_replies("Draft test")], [("s1", "We are already using a tool.")])
+        self.assertIn("-in:drafts", queries[0])
+
+    def test_gmail_send_joins_the_thread(self):
+        from scraper import google as gg
+        g = gg.Google.__new__(gg.Google); calls = []
+        g.account_email = lambda: "me@example.com"
+        def post(url, body, **k):
+            calls.append(body.get("threadId"))
+            if body.get("threadId") == "gone": raise gg.GoogleError("Google said 404: not found")
+            if body.get("threadId") == "busy": raise gg.GoogleError("Google said 500: error")
+            return {"id": "x", "threadId": body.get("threadId", "fresh")}
+        g._post = post
+        g.send("a@example.com", "Re: S", "Body", thread_id="t1"); self.assertEqual(gg.THREADS["x"], "t1")
+        g.send("a@example.com", "Re: S", "Body", thread_id="gone"); self.assertEqual(calls, ["t1", "gone", None])
+        with self.assertRaises(gg.GoogleError):                              # unclear failure: never risk sending twice
+            g.send("a@example.com", "Re: S", "Body", thread_id="busy")
+
     def test_her_greeting_is_what_gets_sent(self):
         body, conv, goodbye = self._send_trial("Hi Shaily,")
         self.assertTrue(body.startswith("Hi Shaily,"))

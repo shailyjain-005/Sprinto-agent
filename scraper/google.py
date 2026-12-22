@@ -36,6 +36,7 @@ class GoogleError(Exception):
     pass
 
 
+THREADS: dict[str, str] = {}        # id of an email we sent -> its Gmail thread
 _SUBJECTS: dict[str, str] = {}      # gmail message id -> subject, so other mail is never downloaded twice
 
 
@@ -101,8 +102,9 @@ class Google:
     def account_email(self) -> str:
         return self._get(f"{GMAIL}/profile")["emailAddress"]
 
-    def send(self, to: str, subject: str, body: str, from_name: str = "", headers: dict | None = None) -> str:
-        """Send a plain-text email from the connected Gmail. Returns Gmail's message id."""
+    def send(self, to: str, subject: str, body: str, from_name: str = "", headers: dict | None = None,
+             thread_id: str = "") -> str:
+        """Send a plain-text email from the connected Gmail, inside thread_id when given. Returns Gmail's message id."""
         from email.message import EmailMessage
         from email.utils import formataddr
         msg = EmailMessage()
@@ -114,7 +116,14 @@ class Google:
                 msg[k] = v
         msg.set_content(body)
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
-        return self._post(f"{GMAIL}/messages/send", {"raw": raw})["id"]
+        try:
+            sent = self._post(f"{GMAIL}/messages/send", {"raw": raw} | ({"threadId": thread_id} if thread_id else {}))
+        except GoogleError as e:
+            if not thread_id or not re.match(r"Google said (400|404)", str(e)):
+                raise
+            sent = self._post(f"{GMAIL}/messages/send", {"raw": raw})      # that thread is gone: it was refused, so send it alone
+        THREADS[sent["id"]] = sent.get("threadId", "")
+        return sent["id"]
 
     def display_name(self, email: str) -> str:
         """The name this person shows in emails already in your Gmail ("" if none)."""
@@ -147,7 +156,7 @@ class Google:
 
     def find_replies(self, subject: str, after: datetime | None = None, skip: set | None = None) -> list[dict]:
         """Messages whose subject is 'Re: <subject>' (newest last), with the quoted history removed."""
-        q = f'subject:"{subject}" -from:resend.dev newer_than:30d'
+        q = f'subject:"{subject}" -from:resend.dev -in:drafts newer_than:30d'
         ids = [m["id"] for m in self._get(f"{GMAIL}/messages", q=q, maxResults=20).get("messages", [])]
         want = re.sub(r"\s+", " ", subject).strip().lower()
         for mid in self._newest_inbox():
@@ -160,6 +169,8 @@ class Google:
             if mid in _SUBJECTS and not re.match(r"\s*(re|aw|sv)\s*:", _SUBJECTS[mid], re.I):
                 continue          # known to be our own first email, not a reply
             m = self._get(f"{GMAIL}/messages/{mid}", format="full")
+            if "DRAFT" in m.get("labelIds", []):
+                continue          # still being typed (Gmail saves it every few seconds): not sent, so not a reply
             h = {x["name"].lower(): x["value"] for x in m["payload"].get("headers", [])}
             subj = h.get("subject", "")
             _SUBJECTS[mid] = subj

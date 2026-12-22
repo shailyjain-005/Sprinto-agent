@@ -17,7 +17,8 @@ class SendError(Exception):
     pass
 
 
-def send_trial_email(s: Settings, to: str, subject: str, body: str, headers: dict | None = None) -> str:
+def send_trial_email(s: Settings, to: str, subject: str, body: str, headers: dict | None = None,
+                     thread_id: str = "") -> str:
     if not to or to.strip().lower() not in s.allowed():
         raise SendError("Blocked: this address is not on the allow list (TEST_RECIPIENT / ALLOWED_RECIPIENTS).")
     if "[your name]" in body.lower():
@@ -25,7 +26,7 @@ def send_trial_email(s: Settings, to: str, subject: str, body: str, headers: dic
     from . import google as gg
     if gg.can_send():
         try:
-            return "gmail:" + gg.Google().send(to.strip(), subject, body, s.sender_name, headers)
+            return "gmail:" + gg.Google().send(to.strip(), subject, body, s.sender_name, headers, thread_id)
         except gg.GoogleError as e:
             raise SendError(f"Gmail could not send it: {e}") from None
     if s.resend_api_key:

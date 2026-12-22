@@ -94,9 +94,12 @@ def _now() -> datetime:
 
 def ensure_schema(con: sqlite3.Connection) -> None:
     con.executescript(AGENT_SCHEMA)
-    if "name_by_user" not in [r[1] for r in con.execute("PRAGMA table_info(conversations)")]:
-        con.execute("ALTER TABLE conversations ADD COLUMN name_by_user INTEGER DEFAULT 0")   # 1 = she typed the name herself
-        con.commit()
+    have = [r[1] for r in con.execute("PRAGMA table_info(conversations)")]
+    for col, typ in (("name_by_user", "INTEGER DEFAULT 0"),      # 1 = she typed the name herself
+                     ("thread_id", "TEXT")):                     # the Gmail thread this conversation lives in
+        if col not in have:
+            con.execute(f"ALTER TABLE conversations ADD COLUMN {col} {typ}")
+            con.commit()
 
 
 def get_setting(con, key: str, default: str = "") -> str:
@@ -144,36 +147,56 @@ def sync_conversations(con, s: Settings) -> None:
         if typed and typed != first_name(who, to):
             who = typed                   # she corrected the greeting: every later reply uses her version
         con.execute("""INSERT INTO conversations(draft_id, company_id, company, customer_email, customer_name,
-                         customer_title, subject, created_at, updated_at, name_by_user) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                         customer_title, subject, created_at, updated_at, name_by_user, thread_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
                     (d["id"], c["id"] if c else 0, (c["name"] or c["domain"]) if c else "Trial", to,
                      who, (k["title"] if k else "") or "", d["subject"],
-                     d["sent_at"], d["sent_at"], int(bool(typed))))
+                     d["sent_at"], d["sent_at"], int(bool(typed)), (d["thread_id"] if "thread_id" in d.keys() else "") or ""))
         cid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
         event(con, cid, "sent", f"First email sent: \"{d['subject']}\"", {"body": d["body"]})
     con.commit()
 
 
 # ── step 1-3: check Gmail for replies ───────────────────────────────────────
+def conversation_for(convs, m: dict):
+    """Which conversation does this email belong to? Several can share a subject and a customer, so:
+    1. the one living in the same Gmail thread (if that one was deleted: nobody's, it is ignored)
+    2. otherwise the newest one that had already started when the email was written."""
+    same = [c for c in convs if (c["subject"] or "").strip().lower() in m["subject"].lower()
+            and (not c["customer_email"] or c["customer_email"].lower() == m["from"].lower())]
+    here = [c for c in same if c["thread_id"] and c["thread_id"] == m.get("thread_id")]
+    if here:
+        best = max(here, key=lambda c: c["id"])
+        return None if best["status"] == "deleted" else best
+    def started(c):
+        try:
+            return not m.get("date") or datetime.fromisoformat(c["created_at"]) <= datetime.fromisoformat(m["date"]) + timedelta(minutes=1)
+        except (TypeError, ValueError):
+            return True
+    return max((c for c in same if c["status"] != "deleted" and started(c)), key=lambda c: c["id"], default=None)
+
+
 def check_inbox(con, s: Settings) -> dict:
     ensure_schema(con)
     sync_conversations(con, s)
-    convs = con.execute("SELECT * FROM conversations WHERE status != 'deleted'").fetchall()
-    if not convs:
+    everyone = con.execute("SELECT * FROM conversations").fetchall()
+    subjects = {c["subject"].strip().lower(): c["subject"] for c in everyone if c["status"] != "deleted"}
+    if not subjects:
         return {"new_replies": 0, "note": "No sent emails to watch yet."}
     g = Google()
     new = 0
     done = {r[0] for r in con.execute("SELECT gmail_id FROM processed_messages")}
-    for c in convs:
-        for m in g.find_replies(c["subject"], skip=done):
+    for subject in subjects.values():
+        for m in g.find_replies(subject, skip=done):
             if con.execute("SELECT 1 FROM processed_messages WHERE gmail_id=?", (m["gmail_id"],)).fetchone():
                 continue
-            if c["customer_email"] and m["from"].lower() != c["customer_email"].lower():
+            c = conversation_for(everyone, m)
+            if c is None:
                 continue
             con.execute("INSERT INTO processed_messages VALUES (?,?,?)", (m["gmail_id"], c["id"], _now().isoformat()))
             if not c["name_by_user"] and first_name(m.get("from_name") or ""):   # the name they sign their emails with
                 con.execute("UPDATE conversations SET customer_name=? WHERE id=?", (m["from_name"], c["id"]))
-            con.execute("UPDATE conversations SET last_message_id=?, updated_at=? WHERE id=?",
-                        (m["message_id"], _now().isoformat(), c["id"]))
+            con.execute("UPDATE conversations SET last_message_id=?, thread_id=?, updated_at=? WHERE id=?",
+                        (m["message_id"], m.get("thread_id") or c["thread_id"], _now().isoformat(), c["id"]))
             event(con, c["id"], "reply_in", m["text"] or "(empty reply)", {"from": m["from"], "date": m["date"]})
             con.commit()
             new += 1
@@ -638,7 +661,8 @@ def send_reply(con, s: Settings, draft_id: int, subject: str, body: str, by: str
         con.execute("UPDATE reply_drafts SET body=? WHERE id=?", (body, draft_id))
     try:      # locked to the allow list inside send_trial_email
         sent_id = send_trial_email(s, c["customer_email"], subject, body,
-                                   {"In-Reply-To": d["in_reply_to"], "References": d["in_reply_to"]}) or ""
+                                   {"In-Reply-To": d["in_reply_to"], "References": d["in_reply_to"]},
+                                   thread_id=c["thread_id"] or "") or ""
     except SendError as e:
         return {"error": str(e)}
     if sent_id.startswith("gmail:"):   # our own reply sits in the same Gmail: never treat it as the customer's
