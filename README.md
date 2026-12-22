@@ -1,95 +1,129 @@
-# Sprinto lead scraper: discovery → qualification → email
+# Sprinto outreach agent
 
-Builds the **Lead Discovery** part of the components map: it finds Series A–C B2B software companies,
-checks each website against a written rubric, and finds the right person's email.
-It stops at the email: drafting, replies and booking are not part of this scraper.
+An AI agent for Sprinto's Growth Lead. It finds companies that need SOC 2, ISO 27001 or GDPR, writes the first
+email for her approval, answers the replies, books the call and learns from her edits.
 
-## How it maps to the component map
+Built for the case study *The Monday List* (Masters' Union, PGP AIAS).
 
-| Map box | Where in the code |
+> **Safe by default:** the agent can only email addresses on an allow list you control.
+> Real leads it finds are never emailed.
+
+## What it does
+
+```mermaid
+flowchart LR
+    A[Find companies] --> B[Check fit with proof]
+    B --> C[Find the right person]
+    C --> D[Draft first email]
+    D --> E{She reviews}
+    E -->|Send| F[Read replies]
+    F --> G[Answer, offer times]
+    G --> H[Book the call]
+    E -->|Edits and rejections| L[Learn]
+    L --> D
+```
+
+| Step | What happens |
 |---|---|
-| **Trigger**: daily cron, 8 AM weekdays | `scripts/run_daily.sh` + crontab line below |
-| **Input**: TechCrunch, Dealroom, Google News RSS | `scraper/sources.py` (TechCrunch + Google News RSS; Dealroom via `--input` export) |
-| **Stage 1 rubric**: Series A–C, B2B software/SaaS | `stage1` in `config/evidence_map.yaml`; `shortlist_from_news()` |
-| **Shortlist 10, remove duplicates** | `shortlist_size`, dedupe by name/domain + skip anything checked in the last 60 days (SQLite) |
-| **Input**: G2, Indeed, Wellfound, Greenhouse, company website | Company website + **Greenhouse / Lever / Ashby public job APIs** (see limits) |
-| **Stage 2 ICP rubric**: security, compliance, enterprise, hiring signals | `signals` in the Evidence Map |
-| **Scraping loop**: scrape homepage → extract data → qualify → fetch another page | `scraper/loop.py` |
-| **Limit: max 4 extra pages per company** | `loop.max_extra_pages` |
-| **Qualify: is there enough evidence?** | `scraper/qualify.py`: plain rules, no AI |
-| **Not a fit → Drop / limit reached → Flag for human** | `disqualifiers`, `loop.fallback_at_limit` |
-| **AI (Gemini)** | `scraper/ai.py`: reads pages, returns evidence with exact quotes |
-| **POC rubrics**: Compliance/Security → CTO → CEO | `poc_hierarchy` |
-| **Find contacts via Hunter.io using role hierarchy** | `scraper/contacts.py` (+ fallback: emails printed on the site) |
-| **Store all relevant data in the database** | `scraper/db.py` → `data/leads.db` |
-| **Output: daily record** (ICP-fit companies, POC email, evidence, status) | `output/daily_record_YYYY-MM-DD.html` and `.csv` |
+| **1. Find leads** | Reads funding news (TechCrunch, Google News), or takes your own list of websites. Visits each website and decides: *Good fit*, *Check yourself* or *Not a fit*, with quotes as proof. Then finds the right person and their email. |
+| **2. Write emails** | Drafts a first email for every good fit, using verified facts only. She sends, edits or rejects it. |
+| **3. Reply and book** | Checks Gmail every 10 seconds. Answers, offers free times, books the call with a Google Meet link and logs it in Zoho CRM. Pricing, legal or unclear questions are handed to her. |
+| **4. Learn** | Saves every edit and rejection. New drafts use her 3 most similar past edits, and a weekly score shows how much she still has to change. |
 
-## Why the decisions can be defended
+## Quick start
 
-* **Every rule is in one file**, `config/evidence_map.yaml`: signals, weights, the fit threshold, the page limit,
-  the fallback and the POC hierarchy. Change the file, not the code.
-* **The AI finds evidence. It does not decide.** Gemini returns a verbatim quote and URL for each signal.
-  The code checks that each quote really appears on that page and **throws away any quote it can't find**,
-  so invented evidence never counts. The fit / drop / flag decision is made by plain rules in `qualify.py`.
-* **The loop is targeted.** When evidence is missing, it fetches the kind of page most likely to have it
-  (no compliance signal yet → trust/security page; no hiring signal → careers or the job board).
-* Every page read, every quote and every loop iteration is stored in SQLite, so you can always answer
-  "why is this company on the list?".
-
-## Setup
+You need Python 3.10 or newer.
 
 ```bash
+git clone https://github.com/shailyjain-005/Sprinto-agent.git
+cd Sprinto-agent
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env        # add GEMINI_API_KEY and HUNTER_API_KEY (both optional)
+cp .env.example .env
+.venv/bin/python -m scraper.web
 ```
 
-## Run
+Open **http://localhost:8765**, click **Find new leads** and paste a few websites.
+
+It starts without any keys, using simple keyword rules. Add the services below to unlock the rest.
+
+## Connect the services
+
+Keys go in `.env`. Restart the dashboard after changing it.
+
+| Service | Used for | Setup |
+|---|---|---|
+| **Gemini** | Reading websites, writing emails, running the reply agent | `GEMINI_API_KEY` |
+| **Hunter.io** | Finding a named person's email | `HUNTER_API_KEY` |
+| **Gmail and Google Calendar** | Reading replies, sending, booking | Create a *Desktop app* OAuth client in Google Cloud Console with the Gmail and Calendar APIs enabled. Save it as `secrets/google_client.json`, then run `.venv/bin/python -m scraper.google connect` |
+| **Zoho CRM** | Leads, notes, meetings | Create a *Self Client*, fill in the three `ZOHO_` values, then run `.venv/bin/python -m scraper.zoho connect` within 10 minutes |
+| **Supabase** | Online copy of the database | `DATABASE_URL` (Session pooler link) |
+| **Resend or SMTP** | Sending, if Google isn't connected | `RESEND_API_KEY`, or the `SMTP_` values |
+
+Set who the agent may email with `TEST_RECIPIENT` and `ALLOWED_RECIPIENTS`. Then add your name in **Settings**:
+replies are only sent automatically once there is a name to sign them with.
+
+## Rules the AI can't break
+
+These are enforced in code, not left to the prompt.
+
+- **Who gets emailed:** only addresses on the allow list. An empty list blocks everyone.
+- **First emails:** never sent without a click on **Send**.
+- **Proof:** every quote must really appear on the company's page, or it is thrown away.
+- **Fit decision:** Gemini collects the evidence. Plain rules make the decision.
+- **Bookings:** 30 minutes, weekdays, 10am to 6pm IST, with a 15-minute gap on both sides so calls are never back to back.
+- **Confirmations:** the time is booked first, then confirmed. If booking fails, no email goes out.
+
+Replies to customers on the allow list are sent automatically by default. Turn **Auto-send** off in Settings to approve each one.
+
+## How it's built
+
+A Python backend, one HTML page for the dashboard, and SQLite. No web framework.
+
+| Part | File |
+|---|---|
+| All rules and settings | [`config/evidence_map.yaml`](config/evidence_map.yaml) |
+| Dashboard | `scraper/web.py`, `scraper/web.html` |
+| News sources and website reading | `scraper/sources.py`, `scraper/fetch.py`, `scraper/loop.py` |
+| Evidence and fit decision | `scraper/ai.py`, `scraper/qualify.py` |
+| Finding the contact | `scraper/contacts.py` |
+| Drafting and learning | `scraper/drafts.py`, `scraper/feedback.py` |
+| Reply and booking agent | `scraper/agent.py`, `scraper/slots.py` |
+| Gmail and Calendar, Zoho, sending | `scraper/google.py`, `scraper/zoho.py`, `scraper/mailer.py` |
+| Database and Supabase copy | `scraper/db.py`, `scraper/cloud.py` |
+
+**Why it's an agent, not a fixed pipeline:** for each reply, Gemini chooses the next step from six tools: find free
+slots, draft a reply, book, hand over to a human, follow up later, or close the lead.
+
+**Why SQLite and Supabase:** the dashboard reads a local file, so it stays fast. Changed tables are copied to Supabase
+about every 15 seconds, and `python -m scraper.cloud restore` rebuilds the local file from that copy.
+
+More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](docs/agent_component_map.png)
+(the original design; the final build uses Gmail instead of Resend and checks for replies every 10 seconds)
+
+## Other commands
 
 ```bash
-.venv/bin/python -m scraper.run                       # daily: news → shortlist 10 → qualify → emails
-.venv/bin/python -m scraper.run --input monday.txt    # your Monday list of websites (or a Dealroom CSV)
-.venv/bin/python -m scraper.run --no-ai --limit 3     # without Gemini, 3 companies
+.venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
+.venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
+.venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
+.venv/bin/python -m unittest discover -s tests        # run the 21 offline tests
 ```
 
-**Web screen (MVP):** `.venv/bin/python -m scraper.web`, then open http://localhost:8765. Paste websites or
-pick "From funding news", press Run, and watch each company go through the loop and come out with an email.
-
-`--input` takes a `.txt` with one website per line, or a CSV with a `domain`/`website`/`url` column
-(optional `name` and `funding_round` columns).
-
-Open `output/daily_record_<date>.html` for the result: each company's status, score, the quoted evidence
-with links, and the point of contact (name, title, email, tier, Hunter confidence).
-
-## Schedule (8 AM, weekdays)
-
-`crontab -e` and add (the machine's clock should be on India time):
+To find leads every weekday at 8 AM, add this with `crontab -e`:
 
 ```
-0 8 * * 1-5 /full/path/to/sprinto-scraper/scripts/run_daily.sh
+0 8 * * 1-5 /full/path/to/Sprinto-agent/scripts/run_daily.sh
 ```
 
-## Tests
+## Limits
 
-```bash
-.venv/bin/python -m unittest discover -s tests -v
-```
+- **It runs on your computer.** Replies are handled only while the dashboard is running and the computer is awake.
+- **G2, Indeed, Wellfound and Dealroom** are not scraped, because they block it. Hiring signals come from careers pages and public job boards.
+- **Websites built only with JavaScript** show little text, so they are marked *Check yourself*.
+- **Hunter.io's free plan** has a small monthly limit. Without it, only emails printed on the website are found.
+- **Some emails are likely, not confirmed.** The dashboard shows how sure Hunter.io is.
 
-The tests are offline. They serve three fake websites locally and use a fake Hunter.io, and they cover:
-the loop going from homepage to trust page to "fit", a JavaScript-only site hitting the limit and being flagged,
-a public company being dropped, invented quotes being rejected, the POC hierarchy, and email extraction.
+## Privacy
 
-## Limits to know
-
-* **G2, Indeed, Wellfound and Dealroom** block scrapers and their terms forbid it, so they are not scraped.
-  Hiring signals come from the company's careers page and the public Greenhouse, Lever and Ashby job-board
-  APIs. For Dealroom, export a list and use `--input`.
-* **Without Gemini** the keyword rules work but are blunt: they can't read funding stage or company size
-  reliably, so big companies can pass as "fit". Use Gemini for real runs.
-* **JavaScript-only websites** return almost no text. They are flagged for a human, with a note.
-* **Domains guessed from a company name** (e.g. "Axis" → axis.com) can be the wrong company. Those rows
-  carry a note telling you to check.
-* **Hunter.io's free plan** has a small monthly search quota. Without Hunter, the scraper uses emails printed
-  on the site (security@, privacy@ …), which are role inboxes, not named people.
-* The scraper respects `robots.txt`, waits 1 second between requests to the same site, and reads at most
-  5 pages per company.
+`.env`, `secrets/`, `data/` and `output/` are ignored by Git, so keys, sign-ins, leads and conversations stay out of the repo.
