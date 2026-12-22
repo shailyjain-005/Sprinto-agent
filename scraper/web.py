@@ -27,6 +27,7 @@ from . import agent as ag
 from . import google as gg
 from . import zoho as zz
 from . import cloud
+from . import demo
 from . import host
 from .mailer import SendError, send_trial_email
 from .fetch import Fetcher
@@ -483,8 +484,40 @@ def inbox_poller():
                 res = agent_check()
                 if res.get("new_replies"):
                     logging.getLogger("scraper").info("Inbox: %s new reply(s) handled", res["new_replies"])
+                read_new_replies()
         except Exception:
             logging.getLogger("scraper").exception("background inbox check failed")
+
+
+def read_new_replies() -> None:
+    """Label new replies for the Demo Day Dashboard, in its own thread so answering is never delayed."""
+    def go():
+        con = _db()
+        try:
+            ag.ensure_schema(con)
+            demo.read_replies(con, Settings.from_env())
+        except Exception:
+            logging.getLogger("scraper").exception("reading replies failed")
+        finally:
+            con.close()
+    threading.Thread(target=go, daemon=True).start()
+
+
+def demo_page() -> dict:
+    con = _db()
+    try:
+        return demo.dashboard(con, Settings.from_env(), trial_info())
+    finally:
+        con.close()
+
+
+def demo_send(body: dict) -> dict:
+    con = _db()
+    try:
+        return demo.send(con, Settings.from_env(), int(body.get("id") or 0), str(body.get("subject", "")), str(body.get("body", "")),
+                         bool(body.get("again")), send_trial_email, capture)
+    finally:
+        con.close()
 
 
 def feedback_summary() -> dict:
@@ -632,6 +665,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, (Path(__file__).parent / "web.html").read_bytes(), "text/html; charset=utf-8")
         if self.path.startswith("/api/agent"):
             return self._send(200, {"status": agent_status(), "conversations": load_conversations()})
+        if self.path.startswith("/api/demo"):
+            return self._send(200, demo_page())
         if self.path.startswith("/api/feedback"):
             return self._send(200, feedback_summary())
         if self.path.startswith("/api/drafts"):
@@ -666,6 +701,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": "bad request"})
         if self.path == "/api/agent/check":
             res = agent_check()
+            return self._send(200 if "error" not in res else 400, res)
+        if self.path == "/api/demo/send":
+            res = demo_send(body)
             return self._send(200 if "error" not in res else 400, res)
         if self.path.startswith("/api/agent/"):
             res = agent_action(self.path.rsplit("/", 1)[-1], body)

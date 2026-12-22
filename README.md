@@ -98,6 +98,7 @@ A Python backend, one HTML page for the dashboard, and SQLite. No web framework.
 | Reply and booking agent | `scraper/agent.py`, `scraper/slots.py` |
 | Gmail and Calendar, Zoho, sending | `scraper/google.py`, `scraper/zoho.py`, `scraper/mailer.py` |
 | Database and Supabase copy | `scraper/db.py`, `scraper/cloud.py` |
+| Demo Day Dashboard: live results, reply labels, second-model score | `scraper/demo.py` |
 | Running online: login, one active copy | `scraper/host.py` |
 
 **Why it's an agent, not a fixed pipeline:** for each reply, Gemini chooses the next step from five tools: find free
@@ -115,7 +116,7 @@ More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](
 .venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
 .venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
 .venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
-.venv/bin/python -m unittest discover -s tests        # run the 42 offline tests
+.venv/bin/python -m unittest discover -s tests        # run the 48 offline tests
 ```
 
 To find leads every weekday at 8 AM, add this with `crontab -e`:
