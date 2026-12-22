@@ -1234,13 +1234,14 @@ function renderHome() {
     card(flags, "Leads to check", "The tool wasn't sure about these", "leads");
   const replied = cs.filter(c => c.events.some(e => e.kind === "reply_in")).length;
   const booked = cs.filter(c => c.meeting).length;
+  const sent = cs.filter(c => c.events.some(e => e.kind === "sent")).length;   // emails that really went out, even after Reset
   const fits = leads.filter(l => l.status === "fit").length;
   $("hL").textContent = leads.length; $("hL2").textContent = `${fits} good fit${fits === 1 ? "" : "s"}`;
   $("hE").textContent = toReview; $("hE2").textContent = `${drafts.length} written`;
   $("hM").textContent = booked; $("hM2").textContent = `${replied} replied`;
   $("hF").textContent = learnTotal; $("hF2").textContent = "from your edits";
   const steps = [[leads.length, "Companies checked"], [leads.filter(l => l.status === "fit").length, "Good fits"],
-    [drafts.length, "Emails written"], [drafts.filter(d => ["approved", "sent"].includes(d.status)).length, "Approved / sent"],
+    [drafts.length, "Emails written"], [sent, "First emails sent"],
     [replied, "Replied"], [booked, "Meetings booked"]];
   const lbl = ["checked", "good fits", "written", "sent", "replied", "booked"];
   $("funnel").innerHTML = steps.map(([n], i) => `<span class="st ${i === 5 && n ? "win" : ""}" title="${steps[i][1]}"><b>${n}</b>${lbl[i]}</span>`).join("");
