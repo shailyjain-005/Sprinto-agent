@@ -75,7 +75,8 @@ import re as _re
 # shared inboxes have no person behind them, so they get "Hi there,"
 _GENERIC = {"info", "hello", "hi", "contact", "sales", "admin", "team", "support", "help", "mail", "office",
             "security", "founders", "founder", "ceo", "cto", "hr", "jobs", "careers", "press", "privacy",
-            "legal", "billing", "accounts", "noreply", "no", "reply", "dev", "ops", "marketing", "partners"}
+            "legal", "billing", "accounts", "noreply", "no", "reply", "dev", "ops", "marketing", "partners",
+            "sprinto"}            # our own sender name, never the customer's
 
 
 def first_name_from_email(email: str) -> str:
@@ -96,6 +97,22 @@ def first_name(name: str = "", email: str = "") -> str:
     if n and n.lower() not in _GENERIC and n.replace("-", "").replace("'", "").isalpha():
         return n[:1].upper() + n[1:]
     return first_name_from_email(email)
+
+
+def greeting_name(body: str) -> str:
+    """'Hi Neha,' -> Neha. "" when the email greets nobody by name."""
+    first = (body or "").lstrip().partition("\n")[0].strip()
+    m = _re.match(r"(?:hi|hello|hey|dear)\s+([^,!.:]{1,40})[,!.:]?$", first, _re.I)
+    name = m[1].strip() if m else ""
+    return "" if name.lower() in ("", "there", "all", "team", "everyone") else name
+
+
+def greeting_edited(body: str, ai_body: str) -> bool:
+    """Did she change the greeting the agent wrote? Then her version is kept as it is."""
+    if not ai_body:
+        return False
+    def line(b): return (b or "").lstrip().partition("\n")[0].strip()
+    return line(body) != line(ai_body)
 
 
 def set_greeting(body: str, name: str) -> str:

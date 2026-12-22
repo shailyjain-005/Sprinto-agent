@@ -119,14 +119,15 @@ class Google:
     def display_name(self, email: str) -> str:
         """The name this person shows in emails already in your Gmail ("" if none)."""
         from email.utils import getaddresses
+        from .drafts import first_name
         for q, field in ((f"from:{email}", "from"), (f"to:{email}", "to")):
             try:
-                ids = self._get(f"{GMAIL}/messages", q=q, maxResults=3).get("messages", [])
+                ids = self._get(f"{GMAIL}/messages", q=q, maxResults=6).get("messages", [])
                 for x in ids:
                     m = self._get(f"{GMAIL}/messages/{x['id']}", format="metadata", metadataHeaders=field.capitalize())
                     for hd in m["payload"].get("headers", []):
                         for name, addr in getaddresses([hd["value"]]):
-                            if addr.lower() == email.lower() and name.strip() and "@" not in name:
+                            if addr.lower() == email.lower() and first_name(name.strip().strip('"')):   # not "Sprinto"
                                 return name.strip().strip('"')
             except GoogleError:
                 return ""

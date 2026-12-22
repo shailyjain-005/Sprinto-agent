@@ -26,7 +26,7 @@ from .config import Settings, load_evidence_map
 from .google import Google, GoogleError
 from .zoho import Zoho, ZohoError
 from .slots import allowed, find_slots, label
-from .drafts import first_name, first_name_from_email, set_greeting
+from .drafts import first_name, first_name_from_email, greeting_edited, greeting_name, set_greeting
 
 log = logging.getLogger("scraper.agent")
 IST = ZoneInfo("Asia/Kolkata")
@@ -94,6 +94,9 @@ def _now() -> datetime:
 
 def ensure_schema(con: sqlite3.Connection) -> None:
     con.executescript(AGENT_SCHEMA)
+    if "name_by_user" not in [r[1] for r in con.execute("PRAGMA table_info(conversations)")]:
+        con.execute("ALTER TABLE conversations ADD COLUMN name_by_user INTEGER DEFAULT 0")   # 1 = she typed the name herself
+        con.commit()
 
 
 def get_setting(con, key: str, default: str = "") -> str:
@@ -137,11 +140,14 @@ def sync_conversations(con, s: Settings) -> None:
         who = (k["name"] if k else "") or ""
         if d["company_id"] == 0:          # trial: the person is the test recipient, not the lead it was copied from
             who = _name_for(to)
+        typed = greeting_name(d["body"]) if greeting_edited(d["body"], d["ai_body"]) else ""
+        if typed and typed != first_name(who, to):
+            who = typed                   # she corrected the greeting: every later reply uses her version
         con.execute("""INSERT INTO conversations(draft_id, company_id, company, customer_email, customer_name,
-                         customer_title, subject, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)""",
+                         customer_title, subject, created_at, updated_at, name_by_user) VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (d["id"], c["id"] if c else 0, (c["name"] or c["domain"]) if c else "Trial", to,
                      who, (k["title"] if k else "") or "", d["subject"],
-                     d["sent_at"], d["sent_at"]))
+                     d["sent_at"], d["sent_at"], int(bool(typed))))
         cid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
         event(con, cid, "sent", f"First email sent: \"{d['subject']}\"", {"body": d["body"]})
     con.commit()
@@ -164,7 +170,7 @@ def check_inbox(con, s: Settings) -> dict:
             if c["customer_email"] and m["from"].lower() != c["customer_email"].lower():
                 continue
             con.execute("INSERT INTO processed_messages VALUES (?,?,?)", (m["gmail_id"], c["id"], _now().isoformat()))
-            if m.get("from_name") and "@" not in m["from_name"]:   # the name they sign their emails with
+            if not c["name_by_user"] and first_name(m.get("from_name") or ""):   # the name they sign their emails with
                 con.execute("UPDATE conversations SET customer_name=? WHERE id=?", (m["from_name"], c["id"]))
             con.execute("UPDATE conversations SET last_message_id=?, updated_at=? WHERE id=?",
                         (m["message_id"], _now().isoformat(), c["id"]))

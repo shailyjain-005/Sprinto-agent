@@ -289,3 +289,43 @@ class GreetingTest(unittest.TestCase):
         self.assertEqual(set_greeting("Hi Thomas,\n\nBody", "Neha"), "Hi Neha,\n\nBody")
         self.assertEqual(set_greeting("Hello,\n\nBody", ""), "Hi there,\n\nBody")
         self.assertEqual(set_greeting("Thanks!\n\nBody", "Neha"), "Hi Neha,\n\nThanks!\n\nBody")
+
+    def test_reads_the_greeting(self):
+        from scraper.drafts import first_name, greeting_name
+        for line, name in (("Hi Shaily,", "Shaily"), ("Hello Dr Rao,", "Dr Rao"), ("Hi there,", ""), ("Thanks a lot", ""), ("Hi,", "")):
+            self.assertEqual(greeting_name(line + "\n\nBody"), name, line)
+        self.assertEqual(first_name("Sprinto", "neha.v@x.com"), "Neha")      # our sender name is not a person
+
+    def _send_trial(self, typed):
+        """Send the trial email with this greeting; returns (email sent, the conversation it started)."""
+        import os
+        from unittest import mock
+        from scraper import agent as ag, web
+        sent = []
+        with tempfile.TemporaryDirectory() as d, \
+             mock.patch.dict(os.environ, {"DB_PATH": d + "/t.db", "TEST_RECIPIENT": "neha.v@example.com"}), \
+             mock.patch.object(web.gg, "status", return_value={"connected": False}), \
+             mock.patch.object(ag, "Google", side_effect=ag.GoogleError("offline")), \
+             mock.patch.object(web, "send_trial_email", lambda s, to, subj, body: sent.append(body) or "id"), \
+             mock.patch.object(web.fb, "embed", return_value=None):
+            web._NAMES.clear(); web._db().close()
+            draft = web.load_drafts()[0]
+            self.assertTrue(draft["body"].startswith("Hi Neha,"))
+            body = draft["body"].replace("Hi Neha,", typed, 1)
+            web.update_draft("save", {"id": draft["id"], "subject": "S", "body": body})
+            self.assertEqual(web.load_drafts()[0]["body"], body)             # reloading the page keeps her edit
+            self.assertNotIn("error", web.update_draft("send", {"id": draft["id"], "subject": "S", "body": body}))
+            con = web._db(); ag.ensure_schema(con); ag.sync_conversations(con, web.Settings.from_env())
+            conv = dict(con.execute("SELECT * FROM conversations").fetchone())
+            goodbye = ag.goodbye_body(conv, "Shaily")
+            con.close(); web._NAMES.clear()
+        return sent[0], conv, goodbye
+
+    def test_her_greeting_is_what_gets_sent(self):
+        body, conv, goodbye = self._send_trial("Hi Shaily,")
+        self.assertTrue(body.startswith("Hi Shaily,"))
+        self.assertEqual((conv["customer_name"], conv["name_by_user"]), ("Shaily", 1))
+        self.assertTrue(goodbye.startswith("Hi Shaily,"))                    # later replies use it too
+        body, conv, _ = self._send_trial("Hi Neha,")                         # untouched: works as before
+        self.assertTrue(body.startswith("Hi Neha,"))
+        self.assertEqual(conv["name_by_user"], 0)

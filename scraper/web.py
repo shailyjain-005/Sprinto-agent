@@ -21,7 +21,7 @@ from .ai import Extractor
 from .config import ROOT, Settings, load_env, load_evidence_map
 from .contacts import Hunter, find_contact
 from .db import DB, SCHEMA, connect as db_connect
-from .drafts import generate as generate_draft, first_name, set_greeting
+from .drafts import generate as generate_draft, first_name, greeting_edited, set_greeting
 from . import feedback as fb
 from . import agent as ag
 from . import google as gg
@@ -257,8 +257,8 @@ def _recipient_name(email: str) -> str:
 def _fix_greeting(con, d, name: str):
     """Drafts not yet sent always open with 'Hi <first name>,'. The AI copy gets the same fix,
     so the feedback loop does not count it as your edit."""
-    if d is None or d["status"] != "draft":
-        return d
+    if d is None or d["status"] != "draft" or greeting_edited(d["body"], d["ai_body"]):
+        return d                    # her own greeting always wins
     body = set_greeting(d["body"], name)
     if body != d["body"]:
         ai = set_greeting(d["ai_body"], name) if d["ai_body"] else d["ai_body"]
@@ -545,10 +545,6 @@ def update_draft(action: str, body: dict) -> dict:
             con.close()
             return {"error": "Already sent. Press Reset to send it again."}
         s = Settings.from_env()
-        fixed = set_greeting(row["body"], _recipient_name(s.test_recipient))
-        if fixed != row["body"]:
-            con.execute("UPDATE drafts SET body=? WHERE id=?", (fixed, did))
-            row = con.execute("SELECT * FROM drafts WHERE id=?", (did,)).fetchone()
         try:
             sent_id = send_trial_email(s, s.test_recipient, row["subject"], row["body"]) or ""
         except SendError as e:
