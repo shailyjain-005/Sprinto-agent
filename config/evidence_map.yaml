@@ -21,6 +21,21 @@ stage1:
     - '"Series C" B2B software raises'
   # Dealroom has no free feed: export a list from Dealroom and pass it with --input.
 
+# The agent looks for new leads by itself (scraper/auto.py)
+auto_leads:
+  ready: 5                      # search until this many good fits have a contact and were not emailed yet
+  hours_between: 6              # wait this long before searching again
+  quiet_minutes: 60             # no search this soon after an email or a reply: customers get the AI first
+  news_days: 90
+  batch: 120                    # websites looked at (without AI) before the best ones are read by the AI
+  max_ai_checks: 25             # companies read by the AI in one search (the free plan is limited)
+  seconds_between_ai: 6         # leaves room for replies under the 15-a-minute limit
+  ai_calls_per_day: 200         # of the free plan's 500; the rest is kept for emails and replies
+  backup_ai_calls_per_day: 90   # when the main AI is used up; replies need the rest of the backup
+  ai_busy_waits: [30, 90]       # seconds to wait when the AI is busy, before the search is put off for an hour
+  topics: [logistics, HR, construction, legal, insurance, healthcare, fintech, retail, manufacturing, procurement, "customer support", sales,
+           "supply chain", "real estate", accounting, "field service", education, marketing, energy, travel]
+
 loop:
   max_extra_pages: 4            # "Limit: max 4 extra pages per company"
   min_homepage_chars: 400       # less text than this usually means a JavaScript-only site

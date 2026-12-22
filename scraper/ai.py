@@ -34,6 +34,8 @@ class Extractor:
         self.model = model
         self.emap = emap
         self.enabled = bool(api_key) and enabled
+        self.use_backup = True          # the automatic lead search switches this off once its small share is used: replies need it
+        self.used_backup = False
 
     @property
     def mode_label(self) -> str:
@@ -59,8 +61,8 @@ class Extractor:
                 time.sleep(4)
                 continue
             if r.status_code in (429, 500, 503) and attempt < 2:
-                if BACKUP_MODEL and model != BACKUP_MODEL:
-                    model = BACKUP_MODEL
+                if self.use_backup and BACKUP_MODEL and model != BACKUP_MODEL:
+                    model, self.used_backup = BACKUP_MODEL, True
                     time.sleep(1)
                 else:
                     time.sleep(5 * (attempt + 1))
@@ -280,7 +282,8 @@ def verify(raw: dict, pages: list[Page], emap: dict) -> dict:
             if item.get("present"):
                 url = find_quote(str(item.get("quote") or ""), pages, str(item.get("url") or ""))
                 need = emap[group][name].get("must_mention")
-                if url and (not need or re.search(need, str(item.get("quote")), re.I)):
+                ours = "trust center run by" in str(item.get("quote"))        # our own note about the page, not the company's words
+                if url and not ours and (not need or re.search(need, str(item.get("quote")), re.I)):
                     out[group][name] = {"present": True, "quote": str(item["quote"]).strip()[:300], "url": url}
                     continue
                 out["rejected"].append(name)

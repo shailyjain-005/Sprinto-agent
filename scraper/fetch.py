@@ -104,4 +104,7 @@ def parse_html(html: str, url: str, kind: str) -> Page:
     text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
     if badges:
         text += " [badges: " + "; ".join(badges) + "]"
+    if urlparse(url).netloc.startswith("trust.") and len(text) < 400:        # filled in by the browser: at least say who runs it
+        vendor = next((v for v in ("Vanta", "Drata", "SafeBase", "Secureframe") if v.lower() in html.lower()), "")
+        text += f" [trust center run by {vendor}]" if vendor else ""
     return Page(url=url, kind=kind, title=title, text=text, links=links, emails=extract_emails(text, links))

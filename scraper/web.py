@@ -24,6 +24,7 @@ from .db import DB, SCHEMA, connect as db_connect
 from .drafts import generate as generate_draft, first_name, greeting_edited, set_greeting
 from . import feedback as fb
 from . import agent as ag
+from . import auto
 from . import google as gg
 from . import zoho as zz
 from . import cloud
@@ -103,6 +104,57 @@ def run_job(sites: list[str], use_news: bool, limit: int, use_ai: bool) -> None:
         STATE["stage"] = "error"
     finally:
         STATE["running"], STATE["current"] = False, ""
+
+
+def auto_job(target: int = 0) -> None:
+    """The agent's own search for leads (scraper/auto.py). STATE["running"] is already True."""
+    con = None
+    try:
+        s = Settings.from_env()
+        emap = load_evidence_map()
+        db, con = DB(s.db_path), _db()
+
+        def progress(stage, name="", total=0):
+            STATE["stage"], STATE["current"] = stage, name
+            if total:
+                STATE["total"] = len(STATE["results"]) + total
+        auto.search(con, db, s, emap, Hunter(s.hunter_api_key) if s.hunter_api_key else None,
+                    lambda res: STATE["results"].append(serialize(res)), progress, target=target)
+        load_drafts()                                   # the first emails are written, ready for approval
+        STATE["stage"] = "done"
+    except Exception:
+        logging.getLogger("scraper").exception("automatic search failed")
+        STATE["stage"] = "error"
+    finally:
+        if con:
+            con.close()
+        STATE["running"], STATE["current"] = False, ""
+
+
+def _claim_run(mode: str = "") -> bool:
+    """Only one search at a time."""
+    with LOCK:
+        if STATE["running"]:
+            return False
+        STATE.update(running=True, stage="start", log=[], results=[], total=0, current="", mode=mode)
+        return True
+
+
+def auto_finder():
+    """Every minute: are enough good leads ready? If not, search."""
+    import time
+    while True:
+        time.sleep(60)
+        try:
+            if not host.may_work() or not Settings.from_env().gemini_api_key:
+                continue
+            con = _db()
+            wait = auto.why_not(con, load_evidence_map()["auto_leads"], ag._now())
+            con.close()
+            if not wait and _claim_run("auto"):
+                auto_job()
+        except Exception:
+            logging.getLogger("scraper").exception("automatic search failed")
 
 
 def load_leads() -> list[dict]:
@@ -353,7 +405,10 @@ def agent_status() -> dict:
 def _agent_prefs() -> dict:
     try:
         con = _db(); ag.ensure_schema(con)
-        out = {"auto_send": ag.auto_send_on(con), "signer_name": ag.get_setting(con, "signer_name")}
+        out = {"auto_send": ag.auto_send_on(con), "signer_name": ag.get_setting(con, "signer_name"),
+               "auto_leads": ag.get_setting(con, "auto_leads", "1") == "1", "leads_ready": auto.ready(con),
+               "leads_wanted": (cfg := load_evidence_map()["auto_leads"])["ready"],
+               "leads_note": "Searching now." if STATE["running"] else auto.why_not(con, cfg, ag._now()) or "The next search starts within a minute."}
         con.close()
         return out
     except Exception:
@@ -433,6 +488,8 @@ def agent_action(action: str, body: dict) -> dict:
         if action == "prefs":
             if "auto_send" in body:
                 ag.set_setting(con, "auto_send", "1" if body["auto_send"] else "0")
+            if "auto_leads" in body:
+                ag.set_setting(con, "auto_leads", "1" if body["auto_leads"] else "0")
             if "signer_name" in body:
                 ag.set_setting(con, "signer_name", str(body["signer_name"]).strip()[:80])
             return {"ok": True} | _agent_prefs()
@@ -717,6 +774,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(code, res)
         if self.path != "/api/run":
             return self._send(404, {"error": "not found"})
+        if body.get("auto"):
+            if not host.may_work():
+                return self._send(409, {"error": "The online copy is the active one. Start the search there."})
+            if not _claim_run("auto"):
+                return self._send(409, {"error": "a search is already going"})
+            con = _db()
+            target = max(auto.ready(con) + 3, load_evidence_map()["auto_leads"]["ready"])
+            con.close()
+            threading.Thread(target=auto_job, args=(target,), daemon=True).start()
+            return self._send(200, {"ok": True})
         with LOCK:
             if STATE["running"]:
                 return self._send(409, {"error": "a run is already going"})
@@ -795,6 +862,7 @@ def main():
         host.check_active()
     signal.signal(signal.SIGTERM, _stop)
     threading.Thread(target=inbox_poller, daemon=True).start()
+    threading.Thread(target=auto_finder, daemon=True).start()
     threading.Thread(target=cloud_syncer, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0" if host.hosted() else "127.0.0.1", PORT), Handler)
     print("Online copy started" if host.hosted() else f"Open http://localhost:{PORT}  (project: {ROOT})", flush=True)

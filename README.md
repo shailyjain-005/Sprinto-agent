@@ -18,7 +18,7 @@ Find leads → Check fit → Find contact → Draft → Review → Reply → Boo
 
 | Step | What happens |
 |---|---|
-| **1. Find leads** | Reads funding news (TechCrunch, Google News), or takes your own list of websites. Visits each website and decides: *Good fit*, *Check yourself* or *Not a fit*, with quotes as proof. Then finds the right person and their email. |
+| **1. Find leads** | Searches by itself: when fewer than 5 good leads are ready, it reads funding news (Google News) in 20 software areas. You can also add your own list of websites. Visits each website and decides: *Good fit*, *Check yourself* or *Not a fit*, with quotes as proof. Then finds the right person and their email. |
 | **2. Write emails** | Drafts a first email for every good fit, using verified facts only. She sends, edits or rejects it. |
 | **3. Reply and book** | Checks Gmail every 10 seconds. Answers, offers free times, books the call with a Google Meet link and logs it in Zoho CRM. Questions about Sprinto are answered from facts taken from sprinto.com (`config/sprinto_facts.yaml`); prices and numbers that are not in that file are blocked. |
 | **4. Learn** | Saves every edit and rejection. New drafts use her 3 most similar past edits, and a weekly score shows how much she still has to change. |
@@ -36,7 +36,7 @@ cp .env.example .env
 .venv/bin/python -m scraper.web
 ```
 
-Open **http://localhost:8765**, click **Find new leads** and paste a few websites.
+Open **http://localhost:8765**, and the agent starts looking for leads by itself (switch it off or start it by hand on the **Leads** page).
 
 It starts without any keys, using simple keyword rules. Add the services below to unlock the rest.
 
@@ -117,6 +117,7 @@ A Python backend, one HTML page for the dashboard, and SQLite. No web framework.
 | Gmail and Calendar, Zoho, sending | `scraper/google.py`, `scraper/zoho.py`, `scraper/mailer.py` |
 | Database and Supabase copy | `scraper/db.py`, `scraper/cloud.py` |
 | Demo Day Dashboard: live results, reply labels, second-model score | `scraper/demo.py` |
+| Automatic lead search | `scraper/auto.py`, `auto_leads` in `config/evidence_map.yaml` |
 | Evals: test cases, harness, judge | `scraper/evals.py`, `config/evals/` |
 | Running online: login, one active copy | `scraper/host.py` |
 
@@ -135,7 +136,7 @@ More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](
 .venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
 .venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
 .venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
-.venv/bin/python -m unittest discover -s tests        # run the 58 offline tests
+.venv/bin/python -m unittest discover -s tests        # run the 70 offline tests
 ```
 
 To find leads every weekday at 8 AM, add this with `crontab -e`:

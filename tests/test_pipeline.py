@@ -99,6 +99,22 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(res.decision.status, "flag", res.decision.reason)
         self.assertTrue(any("JavaScript" in n for n in res.notes))
 
+    def test_hidden_trust_center_is_not_called_a_fit(self):
+        from scraper.fetch import parse_html
+        import scraper.loop as loop
+        real = loop.parse_html
+        shell = "<title>Trust Center</title><script>vanta</script>"
+        hide = lambda html, url, kind: parse_html(shell, "https://trust.x.example/", "trust") if kind != "homepage" else real(html, url, kind)
+        with mock.patch.object(loop, "parse_html", hide), mock.patch.dict(EMAP["decision"], fit_score=10, min_signals=1):
+            res = process_company(self.company("fitco"), self.fetcher, self.ex, EMAP)
+        self.assertFalse(res.evidence["signals"]["compliance_gap"]["present"])
+        self.assertEqual(res.decision.status, "flag"); self.assertIn("run by Vanta", res.decision.reason)
+
+    def test_our_own_note_is_not_proof(self):
+        q = "Trust Center [trust center run by Vanta]"
+        ev = verify({"disqualifiers": {"compliance_vendor": {"present": True, "quote": q}}}, [Page("u", "trust", "T", q)], EMAP)
+        self.assertFalse(ev["disqualifiers"]["compliance_vendor"]["present"])
+
     def test_public_company_is_dropped(self):
         res = process_company(self.company("consumerco"), self.fetcher, self.ex, EMAP)
         self.assertEqual(res.decision.status, "drop")

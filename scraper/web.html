@@ -515,18 +515,19 @@
 
     <!-- LEADS -->
     <section class="view" data-view="leads" hidden>
-      <div class="vhead"><div><h1>Leads</h1><p>Every company checked, whether it fits Sprinto, and who to email. Best fits come first. Click a row to see the proof.</p></div>
+      <div class="vhead"><div><h1>Leads</h1><p>The agent finds companies by itself, checks if they fit Sprinto and finds who to email. Click a row to see the proof.</p></div>
         <div class="act"><button class="btn pri" id="open"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>Find new leads</button></div></div>
+      <div class="card" id="autobox" style="padding:14px 18px;margin-bottom:14px"></div>
       <div class="card find" id="find" hidden>
-        <div class="field"><label>Company websites, one per line</label><textarea class="inp" id="sites" placeholder="posthog.com&#10;tailscale.com"></textarea></div>
+        <div class="field"><label>Only if you want to add companies yourself: websites, one per line</label><textarea class="inp" id="sites" placeholder="posthog.com&#10;tailscale.com"></textarea></div>
         <div class="row">
-          <button class="btn pri" id="run">Check these websites</button>
-          <button class="btn ghost" id="news">or use this week's funding news</button>
+          <button class="btn pri" id="news">Let the agent search now</button>
+          <button class="btn" id="run">Check the websites above</button>
           <button class="btn ghost" id="close" style="margin-left:auto;color:var(--muted)">Close</button>
         </div>
         <div class="err" id="err"></div>
-        <div id="progress" hidden style="margin-top:12px"><div class="small muted" id="ptext">Starting…</div><div class="track"><i id="pbar"></i></div></div>
       </div>
+      <div class="card" id="progress" hidden style="padding:14px 18px;margin-bottom:14px"><div class="small muted" id="ptext">Starting…</div><div class="track"><i id="pbar"></i></div></div>
       <div class="toolbar">
         <div class="seg" id="lfilter">
           <button data-f="all">All<i id="kAll">0</i></button>
@@ -689,6 +690,7 @@ function why(l) {
     if (bad) return BAD[bad.key] || bad.key.replace(/_/g, " ");
     return /funding stage/.test(l.reason || "") ? "Wrong funding stage (not Series A–C)." : (l.reason || "").replace(/^Not a fit:\s*/, "");
   }
+  if (/May already be certified/.test(l.reason || "")) return l.reason + ". Open it and look for SOC 2 or ISO 27001.";
   if (/funding stage not confirmed/.test(l.reason || "")) return "Series A–C is not confirmed. Please check the funding round.";
   return l.pages.length <= 1 ? "Its website shows too little text to judge." : "Not enough proof on the website.";
 }
@@ -779,11 +781,15 @@ $("close").onclick = () => { $("find").hidden = true; };
 async function start(news) {
   $("err").textContent = "";
   const r = await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({sites: $("sites").value.split("\n"), news, limit: 10, ai: true})});
+    body: JSON.stringify(news ? {auto: true} : {sites: $("sites").value.split("\n"), limit: 10, ai: true})});
   if (!r.ok) { $("err").textContent = (await r.json()).error; return; }
+  watchRun();
+}
+function watchRun() {                       // also when the agent started the search itself
+  if (timer) return;
   $("run").disabled = $("news").disabled = $("open").disabled = true;
-  $("progress").hidden = false;
-  timer = setInterval(poll, 800); poll();
+  $("progress").hidden = false; $("find").hidden = true;
+  timer = setInterval(poll, 1500); poll();
 }
 $("run").onclick = () => start(false);
 $("news").onclick = () => start(true);
@@ -793,15 +799,15 @@ async function poll() {
   const done = s.results.length, total = s.total || 0;
   if (done !== lastCount) { lastCount = done; loadLeads(); }
   if (s.running) {
-    $("ptext").textContent = s.current ? `Checking ${s.current} (${done + 1} of ${total})`
-      : s.stage === "sources" ? "Reading this week's funding news…" : "Starting…";
-    $("pbar").style.width = total ? (done / total * 100) + "%" : "5%";
+    $("ptext").textContent = s.current ? `Checking ${s.current}` + (total ? ` (${done + 1} of up to ${total})` : "")
+      : s.stage === "sources" ? "Reading funding news and company websites…" : "Starting…";
+    $("pbar").style.width = total ? Math.min(100, done / total * 100) + "%" : "5%";
   } else {
     clearInterval(timer); timer = null; lastCount = 0;
     $("progress").hidden = true;
     $("run").disabled = $("news").disabled = $("open").disabled = false;
     if (done) { $("find").hidden = true; $("sites").value = ""; }
-    loadDrafts(); loadLeads();
+    loadDrafts(); loadLeads(); loadAgent();
   }
 }
 
@@ -1128,6 +1134,10 @@ function renderAgent() {
     `<div class="setrow"><div class="ico">⚡</div><div class="meta"><b>Auto-send replies</b>
       <span>When on, the agent sends replies that pass every check without waiting for you. Pricing questions and anything unusual still come to you.</span></div>
       <label class="toggle" title="Auto-send replies"><input type="checkbox" id="autosend" ${st.auto_send ? "checked" : ""}></label></div>`;
+  $("autobox").innerHTML = `<div style="display:flex;gap:16px;align-items:center"><div style="flex:1"><b>Finds leads by itself</b>
+      <div class="small muted" style="margin-top:3px">${st.leads_ready || 0} of ${st.leads_wanted || 5} good leads ready to email. ${esc(st.leads_note || "")}</div></div>
+    <label class="toggle" title="Find leads by itself"><input type="checkbox" id="autoleads" ${st.auto_leads ? "checked" : ""}></label></div>`;
+  if (st.leads_note === "Searching now.") watchRun();
   /* conversations header */
   const lastErr = st.last_result && st.last_result.error ? `<div class="banner warn">${esc(st.last_result.error)}</div>` : "";
   $("convAct").innerHTML = `<span class="pill ${st.auto_send ? "p-ok" : "p-grey"}" title="Change in Settings">⚡ Auto-send ${st.auto_send ? "on" : "off"}</span>
@@ -1219,6 +1229,7 @@ async function agentPost(action, payload) {
   const r = await fetch("/api/agent/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
   return r.json();
 }
+$("autobox").addEventListener("change", async e => { await agentPost("prefs", {auto_leads: e.target.checked}); loadAgent(); });
 $("conn").addEventListener("change", async e => {
   if (e.target.id !== "autosend") return;
   await agentPost("prefs", {auto_send: e.target.checked}); e.target.blur(); loadAgent();
