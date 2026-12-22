@@ -799,8 +799,8 @@ async function poll() {
   const done = s.results.length, total = s.total || 0;
   if (done !== lastCount) { lastCount = done; loadLeads(); }
   if (s.running) {
-    $("ptext").textContent = s.current ? `Checking ${s.current}` + (total ? ` (${done + 1} of up to ${total})` : "")
-      : s.stage === "sources" ? "Reading funding news and company websites…" : "Starting…";
+    $("ptext").textContent = s.current ? `Checking ${s.current}` + (total ? ` (${done} of ${total} done)` : "")
+      : s.stage === "drafts" ? "Writing the first emails…" : s.stage === "sources" ? "Reading funding news and company websites…" : "Starting…";
     $("pbar").style.width = total ? Math.min(100, done / total * 100) + "%" : "5%";
   } else {
     clearInterval(timer); timer = null; lastCount = 0;
@@ -1135,7 +1135,7 @@ function renderAgent() {
       <span>When on, the agent sends replies that pass every check without waiting for you. Pricing questions and anything unusual still come to you.</span></div>
       <label class="toggle" title="Auto-send replies"><input type="checkbox" id="autosend" ${st.auto_send ? "checked" : ""}></label></div>`;
   $("autobox").innerHTML = `<div style="display:flex;gap:16px;align-items:center"><div style="flex:1"><b>Finds leads by itself</b>
-      <div class="small muted" style="margin-top:3px">${st.leads_ready || 0} of ${st.leads_wanted || 5} good leads ready to email. ${esc(st.leads_note || "")}</div></div>
+      <div class="small muted" style="margin-top:3px">${st.leads_ready || 0} of ${st.leads_wanted || 5} good leads ready to email · ${st.leads_waiting || 0} companies waiting to be checked. ${esc(st.leads_note || "")}</div></div>
     <label class="toggle" title="Find leads by itself"><input type="checkbox" id="autoleads" ${st.auto_leads ? "checked" : ""}></label></div>`;
   if (st.leads_note === "Searching now.") watchRun();
   /* conversations header */

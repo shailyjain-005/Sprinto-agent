@@ -26,10 +26,12 @@ auto_leads:
   ready: 5                      # search until this many good fits have a contact and were not emailed yet
   hours_between: 6              # wait this long before searching again
   quiet_minutes: 60             # no search this soon after an email or a reply: customers get the AI first
-  news_days: 90
-  batch: 120                    # websites looked at (without AI) before the best ones are read by the AI
-  max_ai_checks: 25             # companies read by the AI in one search (the free plan is limited)
-  seconds_between_ai: 6         # leaves room for replies under the 15-a-minute limit
+  news_days: 180
+  pool: 60                      # promising companies kept waiting, their pages already read
+  hours_between_scouts: 3
+  together: 10                  # companies the AI reads at the same time
+  batch: 40                     # websites read at a time (without AI)
+  max_ai_checks: 40             # companies read by the AI in one search (the free plan is limited)
   ai_calls_per_day: 200         # of the free plan's 500; the rest is kept for emails and replies
   backup_ai_calls_per_day: 90   # when the main AI is used up; replies need the rest of the backup
   ai_busy_waits: [30, 90]       # seconds to wait when the AI is busy, before the search is put off for an hour
@@ -71,17 +73,18 @@ signals:
     keywords: ['\bsaas\b', '\bb2b\b', '(book|request|get|schedule) a demo', 'talk to sales', 'contact sales', '\bfor (teams|businesses|enterprises|companies)\b', '\bapi\b', '\bplatform\b']
   compliance_gap:
     weight: 30
-    description: Says SOC 2, ISO 27001 or another certification is in progress, coming soon, being pursued, or an audit is being prepared.
+    description: The company says its OWN SOC 2, ISO 27001 or another certification is in progress, coming soon, being pursued, or an audit is being prepared.
+    must_mention: 'soc[ -]?2|27001|hipaa|gdpr|hitrust'
     look_on: [homepage, trust, security]
     keywords:
-      - '(soc ?2|iso ?27001)[^.]{0,80}(in progress|underway|coming soon|in the process|working towards?|pursuing|expected|on track|audit period)'
-      - '(working towards?|pursuing|in the process of (obtaining|getting|achieving)|currently undergoing|preparing for)[^.]{0,80}(soc ?2|iso ?27001|certification|audit)'
+      - '(soc[ -]?2|iso ?27001)[^.]{0,80}(in progress|underway|coming soon|in the process|working towards?|pursuing|expected|on track|audit period)'
+      - '(working towards?|pursuing|in the process of (obtaining|getting|achieving)|currently undergoing|preparing for)[^.]{0,80}(soc[ -]?2|iso ?27001|certification|audit)'
   compliance_mentioned:
     weight: 10
     description: Mentions SOC 2, ISO 27001, GDPR or HIPAA at all.
-    must_mention: 'soc ?2|27001|gdpr|hipaa'
+    must_mention: 'soc[ -]?2|27001|gdpr|hipaa'
     look_on: [homepage, trust, security]
-    keywords: ['soc ?2', 'iso[ /-]?27001', '\bgdpr\b', '\bhipaa\b']
+    keywords: ['soc[ -]?2', 'iso[ /-]?27001', '\bgdpr\b', '\bhipaa\b']
   trust_page:
     weight: 10
     description: Has a security or trust page / trust center describing its security practices.
@@ -110,12 +113,13 @@ disqualifiers:
     must_mention: 'sprinto'
     keywords: ['sprinto - continuous security', '(powered by|secured by|monitored by) sprinto']
   already_certified:
-    description: The company ITSELF already holds what Sprinto helps to get - a completed SOC 2 (Type I or II) audit or report, or an ISO 27001 certificate, shown as text or a badge. A plain "SOC 2 Type II" listed as a credential in a footer or security section counts. NOT when it is in progress, undergoing, planned, expected or only "ready", NOT when only its hosting provider or a partner is certified, NOT for GDPR or HIPAA alone.
-    must_mention: 'soc ?2|soc ii|27001'      # the quote has to name one of these
+    description: The company ITSELF already holds what Sprinto helps to get - yearly SOC 2 audits count too - a completed SOC 2 (Type I or II) audit or report, or an ISO 27001 certificate, shown as text or a badge. A plain "SOC 2 Type II" listed as a credential in a footer or security section counts. NOT when it is in progress, undergoing, planned, expected or only "ready", NOT when only its hosting provider or a partner is certified, NOT for GDPR or HIPAA alone.
+    must_mention: 'soc[ -]?2|soc ii|27001'      # the quote has to name one of these
     keywords:
-      - '(soc ?2( type (1|2|i|ii))?|iso(/iec)? ?27001(:\d{4})?)[ -]+(certified|compliant|attested|certification badge|compliance badge)'
-      - '\[badges:[^\]]*(soc ?2|27001)'
-      - '(completed|achieved|obtained|received|maintains?|holds?)[^.]{0,40}(soc ?2|iso(/iec)? ?27001)'
+      - '(soc[ -]?2( type (1|2|i|ii))?|iso(/iec)? ?27001(:\d{4})?)[ -]+(certified|compliant|attested|certification badge|compliance badge)'
+      - '\[badges:[^\]]*(soc[ -]?2|27001)'
+      - '(annual|yearly|annually|every year)[^.]{0,30}(soc[ -]?2|iso(/iec)? ?27001)'
+      - '(completed|achieved|obtained|received|maintains?|holds?)[^.]{0,40}(soc[ -]?2|iso(/iec)? ?27001)'
   consumer_only:
     description: Sells mainly to individual consumers rather than businesses.
     keywords: []

@@ -106,7 +106,7 @@ def run_job(sites: list[str], use_news: bool, limit: int, use_ai: bool) -> None:
         STATE["running"], STATE["current"] = False, ""
 
 
-def auto_job(target: int = 0) -> None:
+def auto_job(target: int = 0, quick: bool = False) -> None:
     """The agent's own search for leads (scraper/auto.py). STATE["running"] is already True."""
     con = None
     try:
@@ -119,7 +119,8 @@ def auto_job(target: int = 0) -> None:
             if total:
                 STATE["total"] = len(STATE["results"]) + total
         auto.search(con, db, s, emap, Hunter(s.hunter_api_key) if s.hunter_api_key else None,
-                    lambda res: STATE["results"].append(serialize(res)), progress, target=target)
+                    lambda res: STATE["results"].append(serialize(res)), progress, target=target, quick=quick)
+        progress("drafts")
         load_drafts()                                   # the first emails are written, ready for approval
         STATE["stage"] = "done"
     except Exception:
@@ -140,6 +141,31 @@ def _claim_run(mode: str = "") -> bool:
         return True
 
 
+def scouter():
+    """In the background, without AI: keep promising companies waiting, so a search takes seconds."""
+    import time
+    while True:
+        time.sleep(20)
+        con = db = None
+        try:
+            s = Settings.from_env()
+            if not host.may_work():
+                continue
+            emap, con = load_evidence_map(), _db()
+            ag.ensure_schema(con)
+            if auto.scout_due(con, s, emap["auto_leads"]):
+                db = DB(s.db_path)
+                auto.scout(con, db, s, emap)
+        except Exception:
+            logging.getLogger("scraper").exception("reading funding news failed")
+            time.sleep(600)
+        finally:
+            if con:
+                con.close()
+            if db:
+                db.conn.close()
+
+
 def auto_finder():
     """Every minute: are enough good leads ready? If not, search."""
     import time
@@ -149,7 +175,7 @@ def auto_finder():
             if not host.may_work() or not Settings.from_env().gemini_api_key:
                 continue
             con = _db()
-            wait = auto.why_not(con, load_evidence_map()["auto_leads"], ag._now())
+            wait = auto.why_not(con, load_evidence_map()["auto_leads"], ag._now()) or auto.SCOUTING.locked()       # first let the pool fill
             con.close()
             if not wait and _claim_run("auto"):
                 auto_job()
@@ -406,7 +432,7 @@ def _agent_prefs() -> dict:
     try:
         con = _db(); ag.ensure_schema(con)
         out = {"auto_send": ag.auto_send_on(con), "signer_name": ag.get_setting(con, "signer_name"),
-               "auto_leads": ag.get_setting(con, "auto_leads", "1") == "1", "leads_ready": auto.ready(con),
+               "auto_leads": ag.get_setting(con, "auto_leads", "1") == "1", "leads_ready": auto.ready(con), "leads_waiting": len(auto.load_pool(Settings.from_env())),
                "leads_wanted": (cfg := load_evidence_map()["auto_leads"])["ready"],
                "leads_note": "Searching now." if STATE["running"] else auto.why_not(con, cfg, ag._now()) or "The next search starts within a minute."}
         con.close()
@@ -782,7 +808,7 @@ class Handler(BaseHTTPRequestHandler):
             con = _db()
             target = max(auto.ready(con) + 3, load_evidence_map()["auto_leads"]["ready"])
             con.close()
-            threading.Thread(target=auto_job, args=(target,), daemon=True).start()
+            threading.Thread(target=auto_job, args=(target, True), daemon=True).start()
             return self._send(200, {"ok": True})
         with LOCK:
             if STATE["running"]:
@@ -863,6 +889,7 @@ def main():
     signal.signal(signal.SIGTERM, _stop)
     threading.Thread(target=inbox_poller, daemon=True).start()
     threading.Thread(target=auto_finder, daemon=True).start()
+    threading.Thread(target=scouter, daemon=True).start()
     threading.Thread(target=cloud_syncer, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0" if host.hosted() else "127.0.0.1", PORT), Handler)
     print("Online copy started" if host.hosted() else f"Open http://localhost:{PORT}  (project: {ROOT})", flush=True)

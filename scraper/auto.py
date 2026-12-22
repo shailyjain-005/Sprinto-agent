@@ -1,17 +1,19 @@
-"""The agent finds leads by itself.
+"""The agent finds leads by itself, in two parts.
 
-  enough unused leads ready?  yes -> do nothing
-  no -> re-check good fits judged by older rules -> read funding news in many software areas
-     -> quick look without AI (drops certified companies) -> full AI check, best first -> contact + first email
-     -> stop as soon as enough are ready
+  scout()   in the background, no AI: funding news -> company websites -> certified ones are rejected -> the promising
+            ones wait in a pool with the pages already read
+  search()  takes the best 10 from the pool and asks the AI about all of them at the same time (one question each),
+            finds the contact of every good fit, and goes on until enough leads are ready
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
+from pathlib import Path
 import time
 from zoneinfo import ZoneInfo
 
@@ -19,13 +21,14 @@ from . import agent as ag
 from .ai import Extractor
 from .contacts import find_contact
 from .fetch import Fetcher, FetchError, parse_html
-from .loop import process_company
-from .models import Company, slug
+from .loop import judge_pages, process_company
+from .models import Company, Page, slug
 from .sources import google_news_url, parse_rss, resolve_domain, round_from_news
 
 log = logging.getLogger("scraper.auto")
 CHECKED = "certificate found"        # in the reason of every fit judged by the current rules
 CLEAR = re.compile("already certified|sprinto customer")      # the only two things decided without AI
+HIDDEN = "May already be certified"       # its trust page cannot be read
 COMMON = set("""raises raised raise secures lands closes bags nabs gets snags announces series funding round million billion led with from into
  the and for its that this new more than over expand expands expansion scale scaling scales grow growth accelerate accelerates build building builds
  platform platforms software saas enterprise enterprises startup company companies technology leading based global capital ventures partners
@@ -43,22 +46,9 @@ def ai_calls(con, key: str = "auto_ai_calls") -> int:
     return int(n) if day == _ai_day() else 0
 
 
-class Paced:
-    """The normal extractor, but never faster than one AI call every few seconds."""
-    def __init__(self, inner, gap: float, con, backup_limit: int = 0):
-        self.inner, self.gap, self.con, self.backup_limit, self.last, self.failed = inner, gap, con, backup_limit, 0.0, False
-
-    def extract(self, company, pages):
-        time.sleep(max(0, self.last + self.gap - time.time()))
-        self.last = time.time()
-        ag.set_setting(self.con, "auto_ai_calls", f"{_ai_day()} {ai_calls(self.con) + 1}")
-        self.inner.use_backup = ai_calls(self.con, "auto_backup_calls") < self.backup_limit
-        self.inner.used_backup = False
-        ev = self.inner.extract(company, pages)
-        if self.inner.used_backup is True:
-            ag.set_setting(self.con, "auto_backup_calls", f"{_ai_day()} {ai_calls(self.con, 'auto_backup_calls') + 1}")
-        self.failed = self.failed or ev.get("mode") != "gemini"
-        return ev
+def _count(con, key: str, n: int) -> None:
+    if n:
+        ag.set_setting(con, key, f"{_ai_day()} {ai_calls(con, key) + n}")
 
 
 def ready(con) -> int:
@@ -114,9 +104,9 @@ def news_companies(cfg: dict, fetcher: Fetcher, extractor) -> list[dict]:
             return parse_rss(fetcher.get(google_news_url(q, cfg["news_days"]), False, "application/rss+xml, application/xml, text/xml").content, "news.google.com")
         except (FetchError, SyntaxError):
             return []
-    queries = [f'"Series {r}" {t} software raises' for t in cfg["topics"] for r in "AB"]
+    queries = [f'"Series {r}" {t} software raises' for t in cfg["topics"] for r in "ABC"]
     out: dict[str, dict] = {}
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(8) as pool:
         for items in pool.map(read, queries):
             for c in heuristic_companies(items):
                 it = items[c["item"]]
@@ -144,89 +134,183 @@ def quick_look(c: dict, s, emap: dict):
         return None
 
 
-def search(con, db, s, emap: dict, hunter, on_result=lambda res: None, progress=lambda stage, name="", total=0: None, extractor=None, target: int = 0) -> int:
-    """One whole search, until `target` leads are ready. Returns how many are ready afterwards."""
-    cfg = emap["auto_leads"]
+# ── the pool: promising companies whose pages were already read ─────────────
+POOL_LOCK, SCOUTING = threading.Lock(), threading.Lock()
+
+
+def _pool_file(s) -> Path:
+    return Path(s.db_path).parent / "lead_pool.json"
+
+
+def load_pool(s) -> list[dict]:
+    """Best first. Pages older than a week are not used."""
+    try:
+        items = json.loads(_pool_file(s).read_text())
+    except (OSError, ValueError):
+        return []
+    fresh = (ag._now() - timedelta(days=7)).isoformat()
+    return sorted((i for i in items if i["at"] > fresh), key=lambda i: -i["score"])
+
+
+def change_pool(s, add: list[dict] = (), remove: set = frozenset()) -> None:
+    with POOL_LOCK:
+        new = {i["company"]["domain"]: i for i in [*load_pool(s), *add] if i["company"]["domain"] not in remove}
+        tmp = _pool_file(s).with_suffix(".tmp")
+        tmp.write_text(json.dumps(list(new.values())))
+        tmp.replace(_pool_file(s))
+
+
+def _pool_item(score: int, res) -> dict:
+    return {"at": ag._now().isoformat(), "score": score, "company": vars(res.company),
+            "pages": [{"url": p.url, "kind": p.kind, "title": p.title, "text": p.text[:60000], "emails": p.emails} for p in res.pages]}
+
+
+def scout_due(con, s, cfg: dict) -> bool:
+    if ag.get_setting(con, "auto_leads", "1") != "1" or len(load_pool(s)) >= cfg["pool"]:
+        return False
+    before = ag.get_setting(con, "auto_scout_at")
+    return not before or ag._now() - ag._parse(before) > timedelta(hours=cfg["hours_between_scouts"])
+
+
+def scout(con, db, s, emap: dict) -> int:
+    """Fill the pool. Uses no AI, so it never slows down answers to customers. Returns the pool size."""
+    cfg, days = emap["auto_leads"], emap["stage1"]["dedupe_window_days"]
+    ag.ensure_schema(con)
+    with SCOUTING:
+        found = [c for c in news_companies(cfg, Fetcher(s.user_agent, delay=0.2), None) if not db.seen_recently(name=c["name"], days=days)]
+        looked = json.loads(ag.get_setting(con, "auto_looked", "[]"))           # read before and not promising
+        waiting = {i["company"]["domain"]: i for i in load_pool(s)}
+        known = set(looked) | {slug(i["company"]["name"]) for i in waiting.values()}
+        found = [c for c in found if slug(c["name"]) not in known]
+        log.info("Funding news: %d new companies with a Series A-C round", len(found))
+        run_id = None
+        for i in range(0, len(found), cfg["batch"]):
+            batch, add = found[i:i + cfg["batch"]], []
+            with ThreadPoolExecutor(8) as pool:
+                for c, got in zip(batch, pool.map(lambda c: quick_look(c, s, emap), batch)):
+                    dropped = got and got[1].decision.status == "drop"
+                    clear = dropped and CLEAR.search(got[1].decision.reason)
+                    new = got and got[1].company.domain not in waiting and not db.seen_recently(domain=got[1].company.domain, days=days)
+                    if new and (clear or HIDDEN in got[1].decision.reason):          # certified, a Sprinto customer, or not readable: clear without AI
+                        run_id = run_id or db.start_run("auto")
+                        db.save_result(run_id, got[1])
+                    elif new and (dropped or got[0] >= 25):
+                        add.append(_pool_item(got[0], got[1]))
+                        waiting[got[1].company.domain] = add[-1]
+                        continue
+                    looked.append(slug(c["name"]))
+            change_pool(s, add=add)
+            ag.set_setting(con, "auto_looked", json.dumps(looked[-3000:]))
+            if len(load_pool(s)) >= cfg["pool"]:
+                break
+        if run_id:
+            db.finish_run(run_id)
+        ag.set_setting(con, "auto_scout_at", ag._now().isoformat())
+        log.info("%d promising companies are waiting", len(load_pool(s)))
+        return len(load_pool(s))
+
+
+def search(con, db, s, emap: dict, hunter, on_result=lambda res: None, progress=lambda stage, name="", total=0: None, extractor=None, target: int = 0, quick: bool = False) -> int:
+    """One whole search, until `target` leads are ready. Returns how many are ready afterwards.
+    quick: someone pressed the button and is watching, so stop at the first group that contains a good fit."""
+    cfg, days = emap["auto_leads"], emap["stage1"]["dedupe_window_days"]
     ag.ensure_schema(con)
     target, began = target or cfg["ready"], ag._now()
     # a search that is cut short (restart, AI over its limit, a customer writes) is tried again after an hour
     ag.set_setting(con, "auto_leads_at", (began - timedelta(hours=cfg["hours_between"] - 1)).isoformat())
-    fetcher = Fetcher(s.user_agent, delay=0.5)
-    ai = Paced(extractor or Extractor(s.gemini_api_key, s.gemini_model, emap), cfg["seconds_between_ai"], con, cfg["backup_ai_calls_per_day"])
-    run_id = db.start_run("auto")
+    make = extractor or (lambda: Extractor(s.gemini_api_key, s.gemini_model, emap))
+    run_id, starts = db.start_run("auto"), []
 
-    def check(company) -> bool:
-        """The full AI check. False = the AI is not available, so stop: nothing is decided on keywords alone."""
-        if ai_calls(con) >= cfg["ai_calls_per_day"]:
-            log.info("The search used its share of today's AI, the rest is for customers")
-            return False
-        progress("loop", company.domain)
-        log.info("── %s", company.domain)
-        for wait in (*cfg["ai_busy_waits"], None):
-            ai.failed = False
-            try:
-                res = process_company(company, fetcher, ai, emap, round_from_news)
-            except Exception as e:
-                log.info("   skipped: %s", e.__class__.__name__)
-                return True
-            if not ai.failed or wait is None or (last_customer(con) or began) > began:
-                break
-            log.info("   the AI is busy, trying again in %d seconds", wait)
-            time.sleep(wait)
-        if ai.failed:
-            log.warning("   the AI is not available, the search continues later")
-            return False
+    def read(task):
+        """In its own thread: no database here."""
+        ai, company, pages = task
+        res = (judge_pages(company, pages, ai, emap) if pages is not None
+               else process_company(company, Fetcher(s.user_agent, delay=0.3), ai, emap, round_from_news))
+        if res.evidence and res.evidence.get("mode") != "gemini":
+            return None                                   # the AI was not available: nothing is decided on keywords alone
         if res.decision.status == "fit":
-            progress("email", company.domain)
             find_contact(res, hunter, emap)
-        db.save_result(run_id, res)
-        on_result(res)
-        return True
+        return res
+
+    def check(tasks) -> list:
+        """Ask the AI about all of them at the same time. Returns the ones the AI could not answer."""
+        failed = []
+        starts[:] = [t for t in starts if time.time() - t < 60]
+        if len(starts) + len(tasks) > cfg["together"] and starts:
+            time.sleep(max(0, starts[-1] + 60 - time.time()))              # the free plan allows 15 questions a minute
+        ais = []
+        for company, pages in tasks:
+            ai = make()
+            ai.use_backup, ai.used_backup = ai_calls(con, "auto_backup_calls") + len(ais) < cfg["backup_ai_calls_per_day"], False
+            ai.timeout = 12                                                 # most answers take 3 to 6 seconds
+            ais.append(ai)
+            starts.append(time.time())
+        _count(con, "auto_ai_calls", len(tasks))
+        with ThreadPoolExecutor(max(1, len(tasks))) as pool:
+            jobs = {pool.submit(read, (ai, c, p)): (c, p) for ai, (c, p) in zip(ais, tasks)}
+            for job in as_completed(jobs):
+                try:
+                    res = job.result()
+                except Exception as e:
+                    log.info("   %s skipped: %s", jobs[job][0].domain, e.__class__.__name__)
+                    change_pool(s, remove={jobs[job][0].domain})
+                    continue
+                if res is None:
+                    failed.append(jobs[job])
+                    continue
+                db.save_result(run_id, res)
+                change_pool(s, remove={res.company.domain})
+                on_result(res)
+        _count(con, "auto_backup_calls", sum(ai.used_backup is True for ai in ais))
+        return failed
+
+    def check_all(tasks) -> bool:
+        for wait in (*cfg["ai_busy_waits"], None):
+            tasks = check(tasks)
+            if not tasks:
+                return True
+            if wait is None or (last_customer(con) or began) > began:
+                break
+            log.info("   the AI is busy, trying %d companies again in %d seconds", len(tasks), wait)
+            time.sleep(wait)
+        log.warning("   the AI is not available, the search continues later")
+        return False
 
     try:
         old = con.execute("SELECT domain, name, funding_round, source_url, headline FROM companies WHERE status='fit' AND reason NOT LIKE ?", (f"%{CHECKED}%",)).fetchall()
+        progress("loop", total=len(old))
         for r in old:                        # judged by older rules: look again
             known = r["funding_round"] if r["funding_round"] not in (None, "", "unknown") else None
-            if not check(Company(domain=r["domain"], name=r["name"] or "", url=f"https://{r['domain']}", source="recheck",
-                                 source_url=r["source_url"] or "", headline=r["headline"] or "", funding_round=known)):
+            if not check_all([(Company(domain=r["domain"], name=r["name"] or "", url=f"https://{r['domain']}", source="recheck",
+                                       source_url=r["source_url"] or "", headline=r["headline"] or "", funding_round=known), None)]):
                 return ready(con)
-        if ready(con) >= target:
-            ag.set_setting(con, "auto_leads_at", began.isoformat())
-            return ready(con)
-        progress("sources")
-        found = [c for c in news_companies(cfg, fetcher, ai) if not db.seen_recently(name=c["name"], days=emap["stage1"]["dedupe_window_days"])]
-        log.info("Funding news: %d new companies with a Series A-C round", len(found))
-        looked = json.loads(ag.get_setting(con, "auto_looked", "[]"))           # read before without AI and not promising
-        found = [c for c in found if slug(c["name"]) not in looked]
-        seen, left = set(), cfg["max_ai_checks"]
-        for i in range(0, len(found), cfg["batch"]):
-            batch, best = found[i:i + cfg["batch"]], []
-            progress("sources")
-            with ThreadPoolExecutor(10) as pool:
-                for c, got in zip(batch, pool.map(lambda c: quick_look(c, s, emap), batch)):
-                    if got and got[0] >= 25 and got[1].decision.status != "drop" or got and got[1].decision.status == "drop" and not CLEAR.search(got[1].decision.reason):
-                        if got[1].company.domain not in seen and not db.seen_recently(domain=got[1].company.domain, days=emap["stage1"]["dedupe_window_days"]):
-                            best.append(got)
-                            seen.add(got[1].company.domain)
-                        continue
-                    looked.append(slug(c["name"]))
-                    if got and got[1].decision.status == "drop" and not db.seen_recently(domain=got[1].company.domain, days=emap["stage1"]["dedupe_window_days"]):
-                        db.save_result(run_id, got[1])          # certified or a Sprinto customer: clear without AI
-                        on_result(got[1])
-            ag.set_setting(con, "auto_looked", json.dumps(looked[-3000:]))
-            best = sorted(best, key=lambda g: -g[0])[:left]
-            log.info("%d companies look promising", len(best))
-            progress("loop", total=len(best))
-            for _, res in best:
-                if ready(con) >= target:
+        left, scouted = cfg["max_ai_checks"], False
+        while ready(con) < target and left > 0:
+            if (last_customer(con) or began) > began:
+                log.info("A customer is active: the search stops here")
+                return ready(con)
+            if ai_calls(con) >= cfg["ai_calls_per_day"]:
+                log.info("The search used its share of today's AI, the rest is for customers")
+                return ready(con)
+            waiting = [i for i in load_pool(s) if not db.seen_recently(domain=i["company"]["domain"], days=days)]
+            if not waiting:
+                if SCOUTING.locked():          # the background reading is busy: take its first companies as soon as they are there
+                    progress("sources")
+                    time.sleep(1)
+                    continue
+                if scouted:
                     break
-                if (last_customer(con) or began) > began:
-                    log.info("A customer is active: the search stops here")
-                    return ready(con)
-                if not check(res.company):
-                    return ready(con)
-                left -= 1
-            if ready(con) >= target or left <= 0:
+                progress("sources")
+                scout(con, db, s, emap)
+                scouted = True
+                continue
+            had = ready(con)
+            now = waiting[:min(cfg["together"], left)]
+            left -= len(now)
+            progress("loop", ", ".join(i["company"]["name"] for i in now[:3]) + (f" and {len(now) - 3} more" if len(now) > 3 else ""), total=len(now))
+            if not check_all([(Company(**i["company"]), [Page(**p) for p in i["pages"]]) for i in now]):
+                return ready(con)
+            if quick and ready(con) > had:
                 break
         ag.set_setting(con, "auto_leads_at", began.isoformat())
         return ready(con)

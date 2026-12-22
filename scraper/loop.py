@@ -112,6 +112,29 @@ def fetch_candidate(c: Candidate, fetcher: Fetcher, home: Page) -> Page:
     return page
 
 
+def trust_check(res: Result) -> None:
+    """A trust center that shows its text only in a browser hides the certificates from us: say so, don't guess."""
+    hidden = next((p for p in res.pages if urlparse(p.url).netloc.startswith("trust.") and len(p.text) < 400), None)
+    in_progress = (res.evidence.get("signals") or {}).get("compliance_gap", {}).get("present")
+    if res.decision.status == "fit" and hidden and not in_progress:
+        vendor = next((v for v in ("Vanta", "Drata", "SafeBase", "Secureframe") if f"run by {v}" in hidden.text), "")
+        res.decision.status = "flag"
+        res.decision.reason = (f"May already be certified: its trust page {hidden.url} " + (f"is run by {vendor}, a Sprinto competitor, and " if vendor else "")
+                               + "can only be read in a browser")
+        log.info("   %s", res.decision.reason)
+
+
+def judge_pages(company: Company, pages: list, extractor, emap: dict) -> Result:
+    """The full decision with one AI question, over pages that were already read."""
+    ev = extractor.extract(company, pages)
+    res = Result(company=company, pages=pages)
+    res.evidence, res.decision = ev, qualify(ev, emap, company.funding_round, False)
+    res.iterations.append({"iteration": 1, "status": res.decision.status, "score": res.decision.score, "reason": res.decision.reason,
+                           "pages": len(pages), "mode": ev.get("mode")})
+    trust_check(res)
+    return res
+
+
 def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict, find_round=None) -> Result:
     cfg = emap["loop"]
     res = Result(company=company)
@@ -188,16 +211,7 @@ def process_company(company: Company, fetcher: Fetcher, extractor, emap: dict, f
         seen.add(page.url)
         queue += discover(page, base_host, cfg)
 
-    # a trust center that shows its text only in a browser hides the certificates from us: say so, don't guess
-    hidden = next((p for p in res.pages if urlparse(p.url).netloc.startswith("trust.") and len(p.text) < 400), None)
-    in_progress = (res.evidence.get("signals") or {}).get("compliance_gap", {}).get("present")
-    if res.decision.status == "fit" and hidden and not in_progress:
-        vendor = next((v for v in ("Vanta", "Drata", "SafeBase", "Secureframe") if f"run by {v}" in hidden.text), "")
-        res.decision.status = "flag"
-        res.decision.reason = (f"May already be certified: its trust page {hidden.url} " + (f"is run by {vendor}, a Sprinto competitor, and " if vendor else "")
-                               + "can only be read in a browser")
-        log.info("   %s", res.decision.reason)
-
+    trust_check(res)
     if not company.name:
         company.name = res.evidence.get("company_name") or home.title.split("|")[0].strip() or company.domain
     return res

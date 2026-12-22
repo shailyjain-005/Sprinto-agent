@@ -25,7 +25,7 @@ PAGE_CHARS = 7000
 TOTAL_CHARS = 30000
 
 
-CERT_RX = re.compile(r"soc ?2|iso(/iec)? ?27001", re.I)
+CERT_RX = re.compile(r"soc[ -]?2|iso(/iec)? ?27001", re.I)
 
 
 class Extractor:
@@ -36,6 +36,7 @@ class Extractor:
         self.enabled = bool(api_key) and enabled
         self.use_backup = True          # the automatic lead search switches this off once its small share is used: replies need it
         self.used_backup = False
+        self.timeout = 45
 
     @property
     def mode_label(self) -> str:
@@ -53,12 +54,15 @@ class Extractor:
                 r = requests.post(
                     GEMINI_URL.format(model=model),
                     headers={"x-goog-api-key": self.api_key, "Content-Type": "application/json"},
-                    json=body, timeout=45,
+                    json=body, timeout=self.timeout,
                 )
             except requests.RequestException:          # the connection dropped: wait a moment and ask again
                 if attempt == 2:
                     raise
-                time.sleep(4)
+                if self.use_backup and BACKUP_MODEL:         # no answer: the other model may be faster
+                    model, self.used_backup = BACKUP_MODEL, True
+                else:
+                    time.sleep(4)
                 continue
             if r.status_code in (429, 500, 503) and attempt < 2:
                 if self.use_backup and BACKUP_MODEL and model != BACKUP_MODEL:

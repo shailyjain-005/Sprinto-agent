@@ -111,6 +111,13 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(res.decision.status, "flag"); self.assertIn("run by Vanta", res.decision.reason)
 
     def test_our_own_note_is_not_proof(self):
+        said = lambda q: verify({"signals": {"compliance_gap": {"present": True, "quote": q}}}, [Page("u", "homepage", "T", q)], EMAP)["signals"]["compliance_gap"]["present"]
+        self.assertFalse(said("Use our services when product security work needs evidence your team can carry into reviews"))
+        self.assertTrue(said("We are undergoing a SOC 2 Type II audit"))
+        q = "Evaluated by independent auditors: annual SOC-2 certification audits"
+        from scraper.ai import heuristic_extract
+        self.assertTrue(heuristic_extract([Page("u", "security", "T", q)], EMAP)["disqualifiers"]["already_certified"]["present"])      # without AI too
+        self.assertTrue(verify({"disqualifiers": {"already_certified": {"present": True, "quote": q}}}, [Page("u", "security", "T", q)], EMAP)["disqualifiers"]["already_certified"]["present"])
         q = "Trust Center [trust center run by Vanta]"
         ev = verify({"disqualifiers": {"compliance_vendor": {"present": True, "quote": q}}}, [Page("u", "trust", "T", q)], EMAP)
         self.assertFalse(ev["disqualifiers"]["compliance_vendor"]["present"])
