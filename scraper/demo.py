@@ -22,7 +22,7 @@ import requests
 
 from . import agent as ag
 from .config import Settings
-from .drafts import first_name
+from .drafts import greeting_name
 
 log = logging.getLogger("scraper.demo")
 LABELS = {"interested": 1.0, "needs_more_info": 0.67, "hesitant": 0.33, "not_interested": 0.0}
@@ -266,9 +266,9 @@ def send(con, s: Settings, draft_id: int, subject: str, body: str, again: bool, 
             return {"error": str(e)}
         now = ag._now().isoformat(timespec="seconds")
         con.execute("""INSERT INTO conversations(draft_id, company_id, company, customer_email, customer_name, customer_title,
-                         subject, created_at, updated_at, name_by_user, thread_id) VALUES (NULL,?,?,?,?,?,?,?,?,1,?)""",
+                         subject, created_at, updated_at, name_by_user, thread_id, greet_as) VALUES (NULL,?,?,?,?,?,?,?,?,1,?,?)""",
                     (c["id"], name, s.test_recipient, (k["name"] if k else "") or "", (k["title"] if k else "") or "", subject, now, now,
-                     gg.THREADS.get(sent_id.removeprefix("gmail:"), "")))
+                     gg.THREADS.get(sent_id.removeprefix("gmail:"), ""), greeting_name(body)))      # replies greet the same way
         cid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
         ag.event(con, cid, "sent", f"First email sent: \"{subject}\"", {"body": body, "demo": True})
         if d["status"] == "draft":                     # same as approving it on the Emails page, so the agent learns from it

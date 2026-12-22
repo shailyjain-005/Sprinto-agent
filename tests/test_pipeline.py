@@ -468,6 +468,8 @@ class GreetingTest(unittest.TestCase):
         self.assertTrue(body.startswith("Hi Shaily,"))
         self.assertEqual((conv["customer_name"], conv["name_by_user"]), ("Shaily", 1))
         self.assertTrue(goodbye.startswith("Hi Shaily,"))                    # later replies use it too
+        _, _, goodbye = self._send_trial("Hi,")                              # name removed: no name later either
+        self.assertTrue(goodbye.startswith("Hi there,"))
         body, conv, _ = self._send_trial("Hi Neha,")                         # untouched: works as before
         self.assertTrue(body.startswith("Hi Neha,"))
         self.assertEqual(conv["name_by_user"], 0)

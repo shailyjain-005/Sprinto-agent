@@ -94,6 +94,21 @@ class DemoTest(unittest.TestCase):
             self.assertEqual((self.out, web.demo_page()["counters"]["sent"]), ([INBOX], 1))
             self.assertIn("error", web.demo_send({"id": 99, "subject": "x", "body": "y"}))
 
+    def test_replies_greet_like_the_first_email(self):
+        text = "\n\nBody\n\nShaily\nGrowth Lead, Sprinto"
+        from datetime import datetime
+        for first, later in (("Hi Sana,", "Hi Sana,"), ("Hi Shaily,", "Hi Shaily,"), ("Hi,", "Hi there,"), ("Hi there,", "Hi there,")):
+            cid = self.send(again=True, body=first + text)["conversation"]
+            self.assertTrue(self.out[-1][2].startswith(first))
+            c = self.con.execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone()
+            self.assertEqual(c["customer_name"], "Sana Iyer")                      # the contact itself does not change
+            self.assertTrue(ag.goodbye_body(c, "Shaily").startswith(later), first)
+            self.assertTrue(ag.confirmation_body(c, datetime(2026, 12, 25, 12, tzinfo=ag.IST), 30, "Shaily").startswith(later), first)
+            body = {"intent": "question", "body": "Hi Sana,\n\nIt connects to 300+ integrations.\n\n[Your name]\nGrowth Lead, Sprinto"}
+            with mock.patch.object(ag, "_crm"), mock.patch.object(ag, "auto_send_on", return_value=False):
+                self.assertTrue(ag._final(self.con, c, "draft_reply", body, {"found": []}, self.s, {"meeting_minutes": 30}).get("done"))
+            self.assertTrue(self.con.execute("SELECT body FROM reply_drafts ORDER BY id DESC").fetchone()[0].startswith(later), first)
+
     def test_backup_model_steps_in(self):
         asked = []
         def ask(s, model, prompt, props):

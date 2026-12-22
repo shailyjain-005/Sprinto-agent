@@ -93,7 +93,8 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     con.executescript(AGENT_SCHEMA)
     have = [r[1] for r in con.execute("PRAGMA table_info(conversations)")]
     for col, typ in (("name_by_user", "INTEGER DEFAULT 0"),      # 1 = she typed the name herself
-                     ("thread_id", "TEXT"), ("retry_at", "TEXT"), ("retry_text", "TEXT"), ("tries", "INTEGER DEFAULT 0")):                     # the Gmail thread this conversation lives in
+                     ("thread_id", "TEXT"), ("greet_as", "TEXT"),              # the name in her first email's greeting; "" = she used none; NULL = not changed
+                     ("retry_at", "TEXT"), ("retry_text", "TEXT"), ("tries", "INTEGER DEFAULT 0")):                     # the Gmail thread this conversation lives in
         if col not in have:
             con.execute(f"ALTER TABLE conversations ADD COLUMN {col} {typ}")
             con.commit()
@@ -144,10 +145,11 @@ def sync_conversations(con, s: Settings) -> None:
         if typed and typed != first_name(who, to):
             who = typed                   # she corrected the greeting: every later reply uses her version
         con.execute("""INSERT INTO conversations(draft_id, company_id, company, customer_email, customer_name,
-                         customer_title, subject, created_at, updated_at, name_by_user, thread_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                         customer_title, subject, created_at, updated_at, name_by_user, thread_id, greet_as) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (d["id"], c["id"] if c else 0, (c["name"] or c["domain"]) if c else "Trial", to,
                      who, (k["title"] if k else "") or "", d["subject"],
-                     d["sent_at"], d["sent_at"], int(bool(typed)), (d["thread_id"] if "thread_id" in d.keys() else "") or ""))
+                     d["sent_at"], d["sent_at"], int(bool(typed)), (d["thread_id"] if "thread_id" in d.keys() else "") or "",
+                     typed if greeting_edited(d["body"], d["ai_body"]) else None))
         cid = con.execute("SELECT last_insert_rowid()").fetchone()[0]
         event(con, cid, "sent", f"First email sent: \"{d['subject']}\"", {"body": d["body"]})
     con.commit()
@@ -441,7 +443,7 @@ def _final(con, c, name, args, state, s: Settings, rules) -> dict:
                if not any(_same(o, f) for f in state["found"])]
         if bad:
             return {"error": "Use only exact start times returned by find_free_slots.", "not_found": bad}
-        body = set_greeting(body, first_name(c["customer_name"], c["customer_email"]))
+        body = set_greeting(body, greet_name(c))
         intent = args.get("intent", "")
         if args.get("book_slot"):
             body = confirmation_body(c, _parse(args["book_slot"]), rules["meeting_minutes"],
@@ -519,6 +521,12 @@ def _name_for(email: str) -> str:
         return first_name_from_email(email)
 
 
+def greet_name(c) -> str:
+    """The name every reply opens with: the one in her first email, so all emails in a conversation match."""
+    used = c["greet_as"] if "greet_as" in c.keys() else None
+    return used if used is not None else first_name(c["customer_name"], c["customer_email"])
+
+
 def goodbye_body(c, signer: str) -> str:
     """The polite note sent when a customer is not interested. Written by code, so it is always the same tone."""
     company = c["company"] if c["company"] and c["company"] != "Trial" else ""
@@ -528,7 +536,7 @@ def goodbye_body(c, signer: str) -> str:
         "No worries at all. Whenever the timing feels right, just reply to this email and we can pick it up from there.",
         f"Wishing you and the {company} team all the best!" if company else "Wishing you all the best!",
         f"{_nice_name(signer) or '[Your name]'}\nGrowth Lead, Sprinto",
-    ]), first_name(c["customer_name"], c["customer_email"]))
+    ]), greet_name(c))
 
 
 def _long_time(dt: datetime) -> str:
@@ -558,7 +566,7 @@ def confirmation_body(c, start: datetime, minutes: int, signer: str, meet: str =
         _INVITE_LINE,
         "Looking forward to speaking with you!",
         f"{_nice_name(signer) or '[Your name]'}\nGrowth Lead, Sprinto",
-    ]), first_name(c["customer_name"], c["customer_email"]))
+    ]), greet_name(c))
     return with_meet_link(body, meet)
 
 
