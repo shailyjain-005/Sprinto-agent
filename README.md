@@ -56,6 +56,19 @@ Keys go in `.env`. Restart the dashboard after changing it.
 Set who the agent may email with `TEST_RECIPIENT` and `ALLOWED_RECIPIENTS`. Then add your name in **Settings**:
 replies are only sent automatically once there is a name to sign them with.
 
+## Run it online (Railway)
+
+1. In Railway, create a project from this GitHub repo. `Dockerfile` and `railway.json` hold the settings.
+2. Add a **volume** with the mount path `/data`.
+3. On your Mac, run `.venv/bin/python -m scraper.host export`. It asks for a dashboard password and copies the needed
+   variables. Paste them in **Variables > Raw Editor**.
+4. In **Settings > Networking**, generate a domain and open it.
+
+- **Login:** the online dashboard is closed without the password (`APP_PASSWORD`, 12 characters or more).
+- **First start:** the database is rebuilt from Supabase.
+- **One active copy:** while the online copy is active, a laptop copy rests, so customers never get two replies.
+  To move back, stop the Railway service, then run `python -m scraper.host release` and `python -m scraper.cloud restore`.
+
 ## Rules the AI can't break
 
 These are enforced in code, not left to the prompt.
@@ -84,6 +97,7 @@ A Python backend, one HTML page for the dashboard, and SQLite. No web framework.
 | Reply and booking agent | `scraper/agent.py`, `scraper/slots.py` |
 | Gmail and Calendar, Zoho, sending | `scraper/google.py`, `scraper/zoho.py`, `scraper/mailer.py` |
 | Database and Supabase copy | `scraper/db.py`, `scraper/cloud.py` |
+| Running online: login, one active copy | `scraper/host.py` |
 
 **Why it's an agent, not a fixed pipeline:** for each reply, Gemini chooses the next step from six tools: find free
 slots, draft a reply, book, hand over to a human, follow up later, or close the lead.
@@ -100,7 +114,7 @@ More detail: [how the feedback loop works](FEEDBACK_LOOP.md) · [component map](
 .venv/bin/python -m scraper.run                       # find leads from news, without the dashboard
 .venv/bin/python -m scraper.run --input monday.txt    # check your own list of websites
 .venv/bin/python -m scraper.cloud check               # compare the local database with Supabase
-.venv/bin/python -m unittest discover -s tests        # run the 21 offline tests
+.venv/bin/python -m unittest discover -s tests        # run the 32 offline tests
 ```
 
 To find leads every weekday at 8 AM, add this with `crontab -e`:
@@ -111,7 +125,7 @@ To find leads every weekday at 8 AM, add this with `crontab -e`:
 
 ## Limits
 
-- **It runs on your computer.** Replies are handled only while the dashboard is running and the computer is awake.
+- **On a laptop**, replies are handled only while the dashboard is running and the computer is awake. Run it online to avoid that.
 - **G2, Indeed, Wellfound and Dealroom** are not scraped, because they block it. Hiring signals come from careers pages and public job boards.
 - **Websites built only with JavaScript** show little text, so they are marked *Check yourself*.
 - **Hunter.io's free plan** has a small monthly limit. Without it, only emails printed on the website are found.

@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import os
 import logging
+import signal
 import sqlite3
 import threading
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
 
 from .ai import Extractor
@@ -25,6 +27,7 @@ from . import agent as ag
 from . import google as gg
 from . import zoho as zz
 from . import cloud
+from . import host
 from .mailer import SendError, send_trial_email
 from .fetch import Fetcher
 from .loop import process_company
@@ -32,7 +35,7 @@ from .models import Company, Decision, Result, domain_of
 from .report import write_daily_record
 from .sources import shortlist_from_news
 
-PORT = 8765
+PORT = int(os.environ.get("PORT") or 8765)      # Railway chooses the port
 STATE = {"running": False, "stage": "idle", "log": [], "results": [], "total": 0, "current": "", "mode": ""}
 LOCK = threading.Lock()
 
@@ -343,7 +346,7 @@ def agent_status() -> dict:
             "cloud": {"enabled": cloud.enabled(), "last_sync": cloud.STATE["last_sync"], "error": cloud.STATE["error"]},
             "gemini": bool(s.gemini_api_key), "trial_ready": bool(s.test_recipient),
             "last_check": AGENT_STATE["last_check"], "poll_seconds": POLL_SECONDS, "last_result": AGENT_STATE["last_result"],
-            "checking": AGENT_STATE["checking"], **_agent_prefs()}
+            "checking": AGENT_STATE["checking"], "login": host.needs_login(), **_agent_prefs()}
 
 
 def _agent_prefs() -> dict:
@@ -379,6 +382,8 @@ POLL_SECONDS = 10      # how often Gmail is checked for customer replies
 
 
 def agent_check() -> dict:
+    if not host.may_work():
+        return {"error": "Not sure yet which copy of the agent is active. Try again in a minute."}
     if not _CHECK_LOCK.acquire(blocking=False):
         return {"error": "Already checking."}
     AGENT_STATE["checking"] = True
@@ -431,12 +436,16 @@ def agent_action(action: str, body: dict) -> dict:
                 ag.set_setting(con, "signer_name", str(body["signer_name"]).strip()[:80])
             return {"ok": True} | _agent_prefs()
         if action == "connect_zoho":
+            if host.hosted():
+                return {"error": "Connect Zoho on your computer, then update ZOHO_TOKEN_B64 in Railway."}
             load_env()
             try:
                 return {"ok": True, "note": f"Connected to Zoho ({zz.connect()}): {zz.Zoho().check()}"}
             except zz.ZohoError as e:
                 return {"error": str(e)}
         if action == "connect_google":
+            if host.hosted():
+                return {"error": "Connect Google on your computer, then update GOOGLE_TOKEN_B64 in Railway."}
             if not gg.CLIENT_FILE.exists():
                 return {"error": "Add secrets/google_client.json first (see the setup steps)."}
             if AGENT_STATE["connecting"]:
@@ -463,7 +472,7 @@ def inbox_poller():
     while True:
         time.sleep(POLL_SECONDS)
         try:
-            if not gg.status()["connected"]:
+            if not host.may_work() or not gg.status()["connected"]:
                 continue
             con = _db()
             ag.ensure_schema(con)
@@ -572,18 +581,55 @@ def update_draft(action: str, body: dict) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60                # a stuck connection can't hold a thread forever
+
     def log_message(self, *a):
         pass
+
+    def _gate(self) -> bool:
+        """True when the request may go on. Otherwise the answer (login page, 401 …) has been sent."""
+        api = self.path.startswith("/api/")
+        page = "text/html; charset=utf-8"
+        if host.standby():
+            self._send(409, {"error": "The agent runs online now. Open the online dashboard."}) if api \
+                else self._send(200, host.standby_page(), page)
+            return False
+        if not host.needs_login():
+            return True
+        if host.misconfigured():
+            self._send(503, {"error": "APP_PASSWORD is not set"}) if api else self._send(503, host.setup_page(), page)
+            return False
+        if host.logged_in(self.headers.get("Cookie", "")):
+            return True
+        self._send(401, {"error": "Please log in."}) if api else self._send(200, host.login_page(), page)
+        return False
+
+    def _go_home(self, cookie: str):
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/health":
+            return self._send(200, {"ok": True})
+        if not self._gate():
+            return
+        if self.path == "/login":
+            return self._go_home("seen=1; Path=/; Max-Age=0")
         if self.path == "/" or self.path.startswith("/?"):
             return self._send(200, (Path(__file__).parent / "web.html").read_bytes(), "text/html; charset=utf-8")
         if self.path.startswith("/api/agent"):
@@ -601,7 +647,25 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        size = self.headers.get("Content-Length") or "0"
+        if not size.isdigit() or int(size) > 1_000_000:
+            self.close_connection = True
+            return self._send(413, {"error": "too large"})
+        raw = self.rfile.read(int(size))
+        if self.path == "/login" and host.needs_login() and not host.misconfigured() and not host.standby():
+            given = parse_qs(raw.decode("utf-8", "replace")).get("password", [""])[0]
+            wrong = host.try_password(given, self.headers.get("X-Real-IP") or self.client_address[0])
+            if wrong:
+                return self._send(401, host.login_page(wrong), "text/html; charset=utf-8")
+            return self._go_home(host.new_cookie())
+        if not self._gate():
+            return
+        if self.path == "/logout":
+            return self._go_home(f"{host.COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            return self._send(400, {"error": "bad request"})
         if self.path == "/api/agent/check":
             res = agent_check()
             return self._send(200 if "error" not in res else 400, res)
@@ -634,8 +698,12 @@ def cloud_syncer():
     """Keep Supabase up to date: every CLOUD_SECONDS, copy the tables that changed."""
     import time
     log = logging.getLogger("scraper")
+    turn = 0
     while True:
-        if cloud.enabled() and Path(Settings.from_env().db_path).exists():
+        turn += 1
+        if turn % 4 == 0:
+            host.check_active()        # about once a minute: has the online copy taken over?
+        if host.may_work() and cloud.enabled() and Path(Settings.from_env().db_path).exists():
             try:
                 r = cloud.sync(Settings.from_env().db_path)
                 if r.get("changed"):
@@ -648,18 +716,57 @@ def cloud_syncer():
         time.sleep(CLOUD_SECONDS)
 
 
+def _make_schema(path: Path) -> None:
+    """Create every table in a new, empty database file."""
+    before = os.environ.get("DB_PATH")
+    os.environ["DB_PATH"] = str(path)
+    try:
+        DB(path).conn.close()
+        con = _db()
+        ag.ensure_schema(con)
+        con.commit()
+        con.close()
+    finally:
+        os.environ.pop("DB_PATH") if before is None else os.environ.update(DB_PATH=before)
+
+
+def _stop(*_):
+    raise SystemExit(0)
+
+
 def main():
     load_env()
+    host.prepare()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     cap = Capture()
     cap.setLevel(logging.INFO)
     logging.getLogger("scraper").addHandler(cap)
+    if host.hosted() and host.misconfigured():
+        print("APP_PASSWORD is missing or too short: the dashboard stays closed and the agent does not start.")
+        return ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    if host.hosted() and cloud.enabled():
+        try:
+            host.claim(Settings.from_env().db_path)                                                       # from now on the laptop copy rests
+            host.first_start(Settings.from_env().db_path, _make_schema)
+        except cloud.CloudError as e:
+            raise SystemExit(f"Not starting: {e}")                             # Railway tries again
+    elif cloud.enabled():
+        host.ACTIVE["known"] = False                                           # don't act until we know who is active
+        host.check_active()
+    signal.signal(signal.SIGTERM, _stop)
     threading.Thread(target=inbox_poller, daemon=True).start()
     threading.Thread(target=cloud_syncer, daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"Open http://localhost:{PORT}  (project: {ROOT})")
-    srv.serve_forever()
+    srv = ThreadingHTTPServer(("0.0.0.0" if host.hosted() else "127.0.0.1", PORT), Handler)
+    print("Online copy started" if host.hosted() else f"Open http://localhost:{PORT}  (project: {ROOT})", flush=True)
+    try:
+        srv.serve_forever()
+    finally:
+        if host.hosted() and cloud.enabled():        # shutting down for a new version: save the last changes
+            try:
+                cloud.sync(Settings.from_env().db_path)
+            except cloud.CloudError as e:
+                print(e, flush=True)
 
 
 if __name__ == "__main__":

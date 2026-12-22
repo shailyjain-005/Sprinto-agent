@@ -61,6 +61,14 @@ def connect():
         raise CloudError(f"Could not connect to Supabase ({_safe(e)})") from None
 
 
+def online_copy(pg) -> str | None:
+    """The address of the online copy when it is the active one ('' if it has no address), else None."""
+    if pg.execute("SELECT to_regclass('public.agent_host')").fetchone()[0] is None:
+        return None
+    row = pg.execute("SELECT url FROM agent_host WHERE id=1").fetchone()
+    return (row[0] or "") if row else None
+
+
 def _tables(lite) -> list[str]:
     return [r[0] for r in lite.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
@@ -125,6 +133,9 @@ def sync(db_path, force: bool = False) -> dict:
     sent = 0
     try:
         with connect() as pg:
+            from . import host
+            if not host.hosted() and online_copy(pg) is not None:
+                raise CloudError("The online copy is active, so this computer does not write to Supabase.")
             for t, cols, names, rows, fp in todo:
                 with pg.transaction():
                     _ensure_table(pg, t, cols)

@@ -547,11 +547,20 @@
         <div class="field"><label>Your name (signs every email and reply)</label><input class="inp" id="myname" placeholder="e.g. Priya Shah" style="max-width:320px"></div>
       </div>
       <div class="card" id="conn"></div>
+      <form method="post" action="/logout" id="logout" style="margin-top:16px" hidden><button class="btn">Log out</button></form>
     </section>
   </main>
 </div>
 
 <script>
+{ // session ended or the agent moved online: show the right page
+  const plain = window.fetch;
+  window.fetch = async (...a) => {
+    const r = await plain(...a);
+    if ((r.status === 401 || r.status === 409) && (await r.clone().json().catch(() => ({}))).error?.match(/log in|online/)) { location.reload(); return new Promise(() => {}); }
+    return r;
+  };
+}
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmtTime = t => t ? new Date(t).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"}) : "";
@@ -982,6 +991,7 @@ let agentSig = "";
 async function loadAgent(force = true) {
   const fresh = await (await fetch("/api/agent")).json();
   const st0 = fresh.status || {};
+  $("logout").hidden = !st0.login;
   // a new browser has no saved name: use the one the agent already signs with
   if (!$("myname").value.trim() && st0.signer_name && document.activeElement !== $("myname")) $("myname").value = st0.signer_name;
   const mine = $("myname").value.trim();
